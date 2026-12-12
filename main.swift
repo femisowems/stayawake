@@ -2150,7 +2150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         advLowBatteryBox?.isEnabled = batteryLive
         advCaptionLabel?.stringValue = batteryLive
             ? "The default duration is what the hotkey, left-click activation, and Activate at launch use."
-            : "No battery detected — the battery options above are dormant on this desktop. The default duration is what the hotkey and left-click activation use.
+            : "No battery detected — the battery options above are dormant on this desktop. The default duration is what the hotkey and left-click activation use."
         advChimeBox?.state = chimeOnEnd ? .on : .off
         updatesStatusLabel?.stringValue = updateStatusText
         appDimIconBox?.state = dimIconWhenOff ? .on : .off
