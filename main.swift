@@ -22,6 +22,11 @@
 //     scripts, Raycast, Alfred…)
 //   - Launch at login toggle (SMAppService, macOS 13+; older systems use
 //     System Settings → Login Items) and a version line in the menu
+//   - Application menu bar (v2.6): a real StayAwake · Edit · Modes ·
+//     View · Window · Help menu while a Settings/About window is open
+//     (activation policy switches to .regular, Dock icon appears), back
+//     to menu-bar-only when the last window closes. The pill/card never
+//     steals focus from the app you're working in.
 //   - Six panel themes (Midnight Teal default, Graphite, Daylight,
 //     Amber Dusk, Frosted Glass, High Contrast) in a Theme submenu,
 //     persisted in UserDefaults
@@ -94,7 +99,7 @@ func isNewerVersion(_ candidate: String, than current: String) -> Bool {
 /// awake quietly for long downloads/jobs; Break holds the Mac for
 /// a short window, then nudges — and lets it sleep if there's no
 /// response within the grace period.
-enum StayAwakeMode: String, CaseIterable {
+enum StayAwakeMode: String, CaseIterable, Equatable, Hashable {
     case serious
     case idle
     case breakMode = "break"
@@ -195,7 +200,59 @@ func parseStayAwakeURL(_ url: URL) -> (action: String, mode: StayAwakeMode?, min
     return (url.host ?? "", mode, minutes)
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate {
+/// Panel theme names in menu order. Midnight Teal is the default;
+/// Frosted Glass and High Contrast are extras, never the default.
+let panelThemeNames = ["Midnight Teal", "Graphite", "Daylight",
+                       "Amber Dusk", "Frosted Glass", "High Contrast"]
+
+/// Top-level application menus (Variation A, approved Dec 12).
+/// Deliberately no File menu — StayAwake has no documents.
+let appMenuTitles = ["StayAwake", "Edit", "Modes", "View", "Window", "Help"]
+
+/// Activation policy state machine: StayAwake is a menu-bar agent
+/// (.accessory, no Dock icon, previous app owns the menu bar)
+/// except while a real window (Settings/About) is open or a modal
+/// alert is up — then it is a regular app that owns the menu bar
+/// and shows a Dock icon. The floating pill/card never counts:
+/// interacting with it must not steal focus from the app Femi is
+/// studying/working in.
+func isRegularActivation(realWindowCount: Int, modalCount: Int) -> Bool {
+    realWindowCount > 0 || modalCount > 0
+}
+
+/// Derived state for the Modes application menu: which mode gets
+/// the checkmark, whether Add 15 / Stop are enabled, and the Idle
+/// keep-monitor-awake toggle position.
+struct ModesMenuState: Equatable {
+    let checkedMode: StayAwakeMode?
+    let add15Enabled: Bool
+    let stopEnabled: Bool
+    let idleKeepMonitorAwake: Bool
+}
+
+func modesMenuState(hasSession: Bool, isActive: Bool, isIndefinite: Bool,
+                    breakNudging: Bool, currentMode: StayAwakeMode?,
+                    idleKeepScreenAwake: Bool) -> ModesMenuState {
+    ModesMenuState(
+        checkedMode: hasSession ? currentMode : nil,
+        // Add 15 needs a live, timed session that isn't already
+        // in the Break nudge (paused-for-lock has no assertions,
+        // so isActive is false there too).
+        add15Enabled: hasSession && isActive && !isIndefinite && !breakNudging,
+        stopEnabled: hasSession,
+        idleKeepMonitorAwake: idleKeepScreenAwake)
+}
+
+/// Full duration title for the Modes menu submenus:
+/// "Indefinitely", "15 minutes", "1 hour", "4 hours".
+func modeDurationTitle(_ minutes: Int) -> String {
+    if minutes <= 0 { return "Indefinitely" }
+    if minutes == 60 { return "1 hour" }
+    if minutes % 60 == 0 { return "\(minutes / 60) hours" }
+    return "\(minutes) minutes"
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation {
     // MARK: State
     private var statusItem: NSStatusItem!
     private var assertionID: IOPMAssertionID = 0
@@ -287,6 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     /// The mode of the running session; nil for a legacy no-mode
     /// session (hotkey / left-click / plain preset).
     private var currentMode: StayAwakeMode?
+    /// Minutes the running session was started with (0 =
+    /// indefinite), for the Modes menu duration checkmark.
+    private var currentSessionMinutes = 0
     /// Last mode started — its tile stays highlighted while off.
     private var lastMode: StayAwakeMode = .serious {
         didSet { UserDefaults.standard.set(lastMode.rawValue, forKey: "lastMode") }
@@ -328,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     private let themes: [PanelTheme] = [
-        PanelTheme(name: "Midnight Teal",           // default — matches the app icon
+        PanelTheme(name: panelThemeNames[0],           // default — matches the app icon
                    background: rgb(0.05, 0.20, 0.20),
                    primaryText: .white,
                    secondaryText: rgb(1, 1, 1, 0.65),
@@ -336,7 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                    track: rgb(1, 1, 1, 0.18),
                    buttonBackground: rgb(1, 1, 1, 0.24),
                    buttonText: .white),
-        PanelTheme(name: "Graphite",
+        PanelTheme(name: panelThemeNames[1],
                    background: rgb(0.11, 0.11, 0.12),
                    primaryText: .white,
                    secondaryText: rgb(1, 1, 1, 0.60),
@@ -344,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                    track: rgb(1, 1, 1, 0.16),
                    buttonBackground: rgb(1, 1, 1, 0.22),
                    buttonText: .white),
-        PanelTheme(name: "Daylight",
+        PanelTheme(name: panelThemeNames[2],
                    background: rgb(0.98, 0.97, 0.94),
                    primaryText: rgb(0.10, 0.10, 0.10),
                    secondaryText: rgb(0, 0, 0, 0.55),
@@ -352,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                    track: rgb(0, 0, 0, 0.10),
                    buttonBackground: rgb(0, 0, 0, 0.12),
                    buttonText: rgb(0.10, 0.10, 0.10)),
-        PanelTheme(name: "Amber Dusk",
+        PanelTheme(name: panelThemeNames[3],
                    background: rgb(0.17, 0.10, 0.03),
                    primaryText: rgb(1.0, 0.96, 0.91),
                    secondaryText: rgb(1, 0.96, 0.91, 0.60),
@@ -363,7 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // Frosted Glass is an extra, never the default: the old
         // translucent HUD washed out on light backgrounds, so this
         // stays near-opaque with dark text to remain readable.
-        PanelTheme(name: "Frosted Glass",
+        PanelTheme(name: panelThemeNames[4],
                    background: rgb(0.93, 0.96, 0.97, 0.94),
                    primaryText: rgb(0.07, 0.14, 0.16),
                    secondaryText: rgb(0.07, 0.14, 0.16, 0.62),
@@ -371,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                    track: rgb(0, 0, 0, 0.12),
                    buttonBackground: rgb(1, 1, 1, 0.65),
                    buttonText: rgb(0.07, 0.14, 0.16)),
-        PanelTheme(name: "High Contrast",
+        PanelTheme(name: panelThemeNames[5],
                    background: .black,
                    primaryText: .white,
                    secondaryText: rgb(1, 1, 1, 0.85),
@@ -381,7 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                    buttonText: .black),
     ]
 
-    private var themeName = "Midnight Teal" {
+    private var themeName = panelThemeNames[0] {
         didSet { UserDefaults.standard.set(themeName, forKey: "panelTheme") }
     }
     private var currentTheme: PanelTheme {
@@ -446,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                         alert.messageText = "Couldn't check for updates"
                         alert.informativeText = "The version feed couldn't be reached. Check your connection and try again."
                         alert.addButton(withTitle: "OK")
-                        alert.runModal()
+                        self.runModalAlert(alert)
                     }
                     return
                 }
@@ -469,14 +529,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
     private func promptForUpdate() {
         guard let upd = availableUpdate else { return }
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "StayAwake \(upd.version) is available"
         alert.informativeText = "You're running StayAwake \(currentVersion). Install downloads the update, verifies it against the feed's checksum, swaps the app and relaunches it — your settings carry over."
         alert.addButton(withTitle: "Install")
         alert.addButton(withTitle: "Later")
         alert.addButton(withTitle: "Skip This Version")
-        switch alert.runModal() {
+        switch runModalAlert(alert) {
         case .alertFirstButtonReturn:
             startUpdateDownload()
         case .alertSecondButtonReturn:
@@ -664,7 +723,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     // MARK: Settings window / hotkey / lock-pause state
+    /// The status-item (tiles) menu — not NSApp.mainMenu, which is
+    /// the application menu bar built in buildAppMenu().
     private var mainMenu: NSMenu?
+    // Application menu bar / activation state (v2.6). Real windows
+    // (Settings, About) and modal alerts make StayAwake a regular
+    // app; everything else (status menu, pill/card, update panel)
+    // leaves it a menu-bar agent. See isRegularActivation.
+    private var settingsOpen = false
+    private var aboutOpen = false
+    private var modalDepth = 0
+    private var settingsTabView: NSTabView?
+    private var modeStartItems: [StayAwakeMode: NSMenuItem] = [:]
+    private var modeDurationItems: [(mode: StayAwakeMode, minutes: Int, item: NSMenuItem)] = []
+    private var appAdd15Item: NSMenuItem?
+    private var appStopItem: NSMenuItem?
+    private var appIdleToggleItem: NSMenuItem?
+    private var appThemeItems: [NSMenuItem] = []
+    private var appShowHideTimerItem: NSMenuItem?
+    private var appWindowTimerItem: NSMenuItem?
     private var pausedForLock = false
     private var lockPausedAt: Date?
     private var hotKeyRef: EventHotKeyRef?
@@ -775,6 +852,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         }
         hasBattery = batteryInfo().0 != nil
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // The application menu bar exists from launch; it only
+        // becomes visible when a real window activates the app
+        // (see updateActivationPolicy).
+        buildAppMenu()
+        // The standard About panel isn't ours to delegate, so
+        // watch for its close by title to drop back to accessory.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowWillCloseNotification(_:)),
+            name: NSWindow.willCloseNotification, object: nil)
         buildMenu()
         // Clicks are handled manually so "Activate on left-click" can
         // toggle instead of opening the menu (right-click always opens
@@ -884,8 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         alert.messageText = "StayAwake couldn't keep this Mac awake"
         alert.informativeText = "macOS refused the sleep-prevention request, so the session has been stopped. Please try again — if it keeps happening, restarting the Mac usually clears it."
         alert.addButton(withTitle: "OK")
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        runModalAlert(alert)
     }
 
     private func releaseAssertions() {
@@ -918,6 +1003,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
     func activate(minutes: Int, mode: StayAwakeMode? = nil) {
         currentMode = mode
+        currentSessionMinutes = minutes
         if let mode { lastMode = mode }
         breakNudging = false
         breakGraceDeadline = nil
@@ -960,6 +1046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         deadline = nil
         totalSeconds = 0
         currentMode = nil
+        currentSessionMinutes = 0
         breakNudging = false
         breakGraceDeadline = nil
         panelExpanded = false
@@ -1671,6 +1758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // toggle instead when that setting is on.
         mainMenu = menu
         refreshSettingsControls()
+        refreshAppMenuState()
     }
 
     @objc private func presetClicked(_ sender: NSMenuItem) {
@@ -1678,7 +1766,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     @objc private func customClicked() {
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Custom duration"
         alert.informativeText = "Keep this Mac awake for how many minutes?"
@@ -1687,7 +1774,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         alert.accessoryView = field
         alert.addButton(withTitle: "Activate")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn, let mins = parseCustomMinutes(field.stringValue) {
+        if runModalAlert(alert) == .alertFirstButtonReturn, let mins = parseCustomMinutes(field.stringValue) {
             activate(minutes: mins)
         }
     }
@@ -1695,7 +1782,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     @objc private func customModeClicked(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = StayAwakeMode(rawValue: raw) else { return }
-        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "\(mode.title) — custom duration"
         alert.informativeText = "Keep this Mac awake in \(mode.title) mode for how many minutes?"
@@ -1704,7 +1790,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         alert.accessoryView = field
         alert.addButton(withTitle: "Activate")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn, let mins = parseCustomMinutes(field.stringValue) {
+        if runModalAlert(alert) == .alertFirstButtonReturn, let mins = parseCustomMinutes(field.stringValue) {
             activate(mode: mode, minutes: mins)
         }
     }
@@ -1761,6 +1847,314 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         buildMenu()
     }
     @objc private func quitClicked() { deactivate(); NSApp.terminate(nil) }
+
+    // MARK: Application menu bar (v2.6, Variation A)
+    /// A real NSApp.mainMenu — StayAwake · Edit · Modes · View ·
+    /// Window · Help — visible whenever a Settings/About window
+    /// makes StayAwake the active app. No File menu (no
+    /// documents), no searchable Help (no help book), nothing
+    /// invented: every item drives a real StayAwake feature or is
+    /// a standard macOS item (Services, Hide, Edit, Window).
+    private func buildAppMenu() {
+        func item(_ title: String, _ action: Selector?, key: String = "",
+                  modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            menuItem.target = self
+            menuItem.keyEquivalentModifierMask = modifiers
+            return menuItem
+        }
+        // Responder-chain items (Edit, Minimize, Zoom) keep a nil
+        // target so AppKit routes them to the key window / text
+        // field and validates them automatically.
+        func responderItem(_ title: String, _ action: Selector, key: String = "",
+                           modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            menuItem.keyEquivalentModifierMask = modifiers
+            return menuItem
+        }
+
+        var menus: [String: NSMenu] = [:]
+        for title in appMenuTitles {
+            let menu = NSMenu(title: title)
+            menu.delegate = self
+            menus[title] = menu
+        }
+
+        // — StayAwake —
+        let appMenu = menus["StayAwake"]!
+        appMenu.addItem(item("About StayAwake", #selector(showAbout)))
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Check for Updates…", #selector(updateCheckClicked)))
+        appMenu.addItem(item("Settings…", #selector(showSettings), key: ","))
+        appMenu.addItem(.separator())
+        let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        let servicesMenu = NSMenu(title: "Services")
+        servicesItem.submenu = servicesMenu
+        appMenu.addItem(servicesItem)
+        NSApp.servicesMenu = servicesMenu
+        appMenu.addItem(.separator())
+        let hide = item("Hide StayAwake", NSSelectorFromString("hide:"), key: "h")
+        hide.target = NSApp
+        appMenu.addItem(hide)
+        let hideOthers = item("Hide Others", NSSelectorFromString("hideOtherApplications:"),
+                              key: "h", modifiers: [.command, .option])
+        hideOthers.target = NSApp
+        appMenu.addItem(hideOthers)
+        let showAll = item("Show All", NSSelectorFromString("unhideAllApplications:"))
+        showAll.target = NSApp
+        appMenu.addItem(showAll)
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Quit StayAwake", #selector(quitClicked), key: "q"))
+
+        // — Edit — standard responder-chain items, for the
+        // Settings fields and the custom-minutes alert.
+        let editMenu = menus["Edit"]!
+        editMenu.addItem(responderItem("Undo", NSSelectorFromString("undo:"), key: "z"))
+        editMenu.addItem(responderItem("Redo", NSSelectorFromString("redo:"), key: "z",
+                                       modifiers: [.command, .shift]))
+        editMenu.addItem(.separator())
+        editMenu.addItem(responderItem("Cut", NSSelectorFromString("cut:"), key: "x"))
+        editMenu.addItem(responderItem("Copy", NSSelectorFromString("copy:"), key: "c"))
+        editMenu.addItem(responderItem("Paste", NSSelectorFromString("paste:"), key: "v"))
+        editMenu.addItem(responderItem("Delete", NSSelectorFromString("delete:")))
+        editMenu.addItem(responderItem("Select All", NSSelectorFromString("selectAll:"), key: "a"))
+
+        // — Modes — the same starts the tiles offer, with the
+        // running mode (and its duration) checkmarked.
+        let modesMenu = menus["Modes"]!
+        modeStartItems = [:]
+        modeDurationItems = []
+        for mode in StayAwakeMode.allCases {
+            let startItem = NSMenuItem(title: "Start \(mode.title)", action: nil, keyEquivalent: "")
+            let durations = NSMenu(title: "Start \(mode.title)")
+            durations.delegate = self
+            for minutes in mode.durations {
+                let durationItem = item(modeDurationTitle(minutes),
+                                        #selector(startModeFromAppMenu(_:)))
+                durationItem.representedObject = "\(mode.rawValue):\(minutes)"
+                durations.addItem(durationItem)
+                modeDurationItems.append((mode, minutes, durationItem))
+            }
+            startItem.submenu = durations
+            modesMenu.addItem(startItem)
+            modeStartItems[mode] = startItem
+        }
+        modesMenu.addItem(.separator())
+        let add15Item = item("Add 15 Minutes", #selector(add15Clicked))
+        modesMenu.addItem(add15Item)
+        appAdd15Item = add15Item
+        let stopItem = item("Stop Session", #selector(stopClicked))
+        modesMenu.addItem(stopItem)
+        appStopItem = stopItem
+        modesMenu.addItem(.separator())
+        let idleToggle = item("Idle: Keep Monitor Awake", #selector(toggleIdleKeepScreen))
+        modesMenu.addItem(idleToggle)
+        appIdleToggleItem = idleToggle
+
+        // — View —
+        let viewMenu = menus["View"]!
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        let themeMenu = NSMenu(title: "Theme")
+        themeMenu.delegate = self
+        appThemeItems = []
+        for theme in themes {
+            let themeChoice = item(theme.name, #selector(themeClicked(_:)))
+            themeChoice.representedObject = theme.name
+            themeMenu.addItem(themeChoice)
+            appThemeItems.append(themeChoice)
+        }
+        themeItem.submenu = themeMenu
+        viewMenu.addItem(themeItem)
+        viewMenu.addItem(.separator())
+        let showHide = item("Show Mini Timer", #selector(togglePanelFromAppMenu))
+        viewMenu.addItem(showHide)
+        appShowHideTimerItem = showHide
+
+        // — Window — Mini Timer is ours; the Settings/About
+        // windows list themselves via NSApp.windowsMenu (with the
+        // key-window checkmark), so no duplicate Settings item.
+        let windowMenu = menus["Window"]!
+        let windowTimer = item("Mini Timer", #selector(showPanelClicked))
+        windowMenu.addItem(windowTimer)
+        appWindowTimerItem = windowTimer
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(responderItem("Minimize", NSSelectorFromString("performMiniaturize:"), key: "m"))
+        windowMenu.addItem(responderItem("Zoom", NSSelectorFromString("performZoom:")))
+        windowMenu.addItem(.separator())
+        let bringAll = item("Bring All to Front", NSSelectorFromString("arrangeInFront:"))
+        bringAll.target = NSApp
+        windowMenu.addItem(bringAll)
+        NSApp.windowsMenu = windowMenu
+
+        // — Help — real links only; no search field (no help book).
+        let helpMenu = menus["Help"]!
+        helpMenu.addItem(item("StayAwake Help", #selector(openHelp)))
+        helpMenu.addItem(item("Keyboard Shortcut", #selector(openKeyboardShortcutSettings)))
+        helpMenu.addItem(item("Report an Issue…", #selector(reportIssue)))
+        NSApp.helpMenu = helpMenu
+
+        let root = NSMenu()
+        for title in appMenuTitles {
+            let topItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            topItem.submenu = menus[title]
+            root.addItem(topItem)
+        }
+        NSApp.mainMenu = root
+        refreshAppMenuState()
+    }
+
+    /// Sync checkmarks/enablement/titles with the live session.
+    /// Called when any app menu is about to open (menuNeedsUpdate)
+    /// and after every status-menu rebuild, so the two menus can
+    /// never disagree.
+    private func refreshAppMenuState() {
+        let state = modesMenuState(
+            hasSession: hasSession, isActive: isActive,
+            isIndefinite: isIndefinite, breakNudging: breakNudging,
+            currentMode: currentMode, idleKeepScreenAwake: idleKeepScreenAwake)
+        for (mode, startItem) in modeStartItems {
+            startItem.state = state.checkedMode == mode ? .on : .off
+        }
+        for entry in modeDurationItems {
+            entry.item.state = state.checkedMode == entry.mode
+                && currentSessionMinutes == entry.minutes ? .on : .off
+        }
+        appAdd15Item?.isEnabled = state.add15Enabled
+        appStopItem?.isEnabled = state.stopEnabled
+        appStopItem?.title = breakNudging ? "Let It Sleep" : "Stop Session"
+        appIdleToggleItem?.state = state.idleKeepMonitorAwake ? .on : .off
+        for themeItem in appThemeItems {
+            themeItem.state = (themeItem.representedObject as? String) == themeName ? .on : .off
+        }
+        let timerVisible = panel?.isVisible == true
+        appShowHideTimerItem?.title = timerVisible ? "Hide Mini Timer" : "Show Mini Timer"
+        appShowHideTimerItem?.isEnabled = hasSession
+        appWindowTimerItem?.state = timerVisible ? .on : .off
+        appWindowTimerItem?.isEnabled = hasSession
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        refreshAppMenuState()
+    }
+
+    /// Menu validation for our own items (both menus share the
+    /// actions, so they validate identically). Everything else
+    /// is always enabled; responder-chain items validate through
+    /// the responder chain as usual.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let state = modesMenuState(
+            hasSession: hasSession, isActive: isActive,
+            isIndefinite: isIndefinite, breakNudging: breakNudging,
+            currentMode: currentMode, idleKeepScreenAwake: idleKeepScreenAwake)
+        switch menuItem.action {
+        case #selector(stopClicked)?:
+            return state.stopEnabled
+        case #selector(add15Clicked)?:
+            return state.add15Enabled
+        case #selector(showPanelClicked)?, #selector(togglePanelFromAppMenu)?:
+            return hasSession
+        default:
+            return true
+        }
+    }
+
+    // MARK: Activation policy switching
+    /// .regular (owns the menu bar, Dock icon) while a real
+    /// window is open or a modal alert is up; .accessory
+    /// (menu-bar-only) otherwise. Dropping back deactivates so
+    /// the previous app regains the menu bar. The pill/card and
+    /// the update panel never count — they are non-activating.
+    private func updateActivationPolicy(activate: Bool = false) {
+        let regular = isRegularActivation(
+            realWindowCount: (settingsOpen ? 1 : 0) + (aboutOpen ? 1 : 0),
+            modalCount: modalDepth)
+        let wasRegular = NSApp.activationPolicy() == .regular
+        let policy: NSApplication.ActivationPolicy = regular ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            NSApp.setActivationPolicy(policy)
+        }
+        if regular && activate {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if wasRegular && !regular {
+            NSApp.deactivate()
+        }
+    }
+
+    /// Every modal alert goes through here so it comes to the
+    /// front as a regular app and the policy restores correctly
+    /// afterwards (staying regular if Settings is open behind it).
+    private func runModalAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        modalDepth += 1
+        updateActivationPolicy(activate: true)
+        defer {
+            modalDepth -= 1
+            updateActivationPolicy()
+        }
+        return alert.runModal()
+    }
+
+    @objc private func showAbout() {
+        aboutOpen = true
+        updateActivationPolicy(activate: true)
+        let credits = NSAttributedString(
+            string: "StarterDev",
+            attributes: [.font: NSFont.systemFont(ofSize: 11)])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+    }
+
+    /// The standard About panel has no delegate hook; its close
+    /// is caught by title so the policy can drop back.
+    @objc private func windowWillCloseNotification(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window.title.hasPrefix("About StayAwake") else { return }
+        aboutOpen = false
+        DispatchQueue.main.async { [weak self] in self?.updateActivationPolicy() }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window === settingsWindow else { return }
+        settingsOpen = false
+        stopRecording()
+        // The window is still visible during willClose; drop the
+        // policy on the next run-loop turn once it has closed.
+        DispatchQueue.main.async { [weak self] in self?.updateActivationPolicy() }
+    }
+
+    @objc private func startModeFromAppMenu(_ sender: NSMenuItem) {
+        guard let encoded = sender.representedObject as? String else { return }
+        let parts = encoded.split(separator: ":")
+        guard parts.count == 2,
+              let mode = StayAwakeMode(rawValue: String(parts[0])),
+              let minutes = Int(parts[1]) else { return }
+        activate(mode: mode, minutes: minutes)
+    }
+
+    @objc private func togglePanelFromAppMenu() {
+        if panel?.isVisible == true {
+            hidePanel()
+        } else {
+            showPanel(expanded: true)
+        }
+        refreshAppMenuState()
+    }
+
+    @objc private func openHelp() {
+        if let url = URL(string: "https://github.com/femisowems/stayawake#readme") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func openKeyboardShortcutSettings() {
+        openSettings(selectingTab: "Shortcuts")
+    }
+
+    @objc private func reportIssue() {
+        if let url = URL(string: "https://github.com/femisowems/stayawake/issues/new") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     // MARK: Status item clicks
     /// Left-click toggles (with the default duration) when "Activate on
@@ -1819,8 +2213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                     alert.messageText = "Your StayAwake shortcut couldn't be registered"
                     alert.informativeText = "The shortcut \(self.shortcutDisplayString() ?? "") may already be used by another app. StayAwake still works from its menu — you can pick a different shortcut in Settings → Shortcuts."
                     alert.addButton(withTitle: "OK")
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
+                    self.runModalAlert(alert)
                 }
             }
         }
@@ -1892,9 +2285,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
     // MARK: Settings window
     @objc private func showSettings() {
+        openSettings()
+    }
+
+    /// Opening Settings makes StayAwake a regular app (menu bar
+    /// + Dock icon) until the window closes; see
+    /// updateActivationPolicy.
+    private func openSettings(selectingTab label: String? = nil) {
         makeSettingsWindowIfNeeded()
         refreshSettingsControls()
-        NSApp.activate(ignoringOtherApps: true)
+        settingsOpen = true
+        updateActivationPolicy(activate: true)
+        if let label, let tabView = settingsTabView,
+           let index = tabView.tabViewItems.firstIndex(where: { $0.label == label }) {
+            tabView.selectTabViewItem(at: index)
+        }
         settingsWindow?.center()
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
@@ -2087,9 +2492,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         updates.addSubview(caption("StayAwake checks a small public version feed — the only network request it ever makes, and it sends nothing about you or your Mac. Downloads are verified against the feed's SHA-256 checksum before they install.", 92, 56))
 
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
-                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                         styleMask: [.titled, .closable, .miniaturizable],
+                         backing: .buffered, defer: false)
         w.title = "StayAwake Settings"
         w.isReleasedWhenClosed = false
+        w.delegate = self
         let tabView = NSTabView(frame: NSRect(x: 0, y: 0, width: 480, height: 360))
         tabView.autoresizingMask = [.width, .height]
         tabView.addTabViewItem(tab("General", "gearshape", general))
@@ -2098,6 +2505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         tabView.addTabViewItem(tab("Advanced", "slider.horizontal.3", advanced))
         tabView.addTabViewItem(tab("Updates", "arrow.down.circle", updates))
         w.contentView = tabView
+        settingsTabView = tabView
         settingsWindow = w
     }
 
