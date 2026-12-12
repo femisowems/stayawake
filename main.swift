@@ -277,7 +277,7 @@ let miniTimerFormDefaultsKey = "miniTimerForm"
 /// Stored form choice -> form. Anything missing or unrecognised
 /// (including every pre-2.6.1 install) means Pill, so existing
 /// behaviour is unchanged until the user chooses otherwise.
-func miniTimerForm(fromStored value: String?) -> MiniTimerForm {
+func resolvedMiniTimerForm(fromStored value: String?) -> MiniTimerForm {
     value.flatMap { MiniTimerForm(rawValue: $0) } ?? .pill
 }
 
@@ -988,8 +988,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             lastMode = mode
         }
         // Mini-timer form default (v2.6.1): missing/unrecognised
-        // stored values mean Pill (see miniTimerForm(fromStored:)).
-        miniTimerForm = miniTimerForm(
+        // stored values mean Pill (see resolvedMiniTimerForm(fromStored:)).
+        miniTimerForm = resolvedMiniTimerForm(
             fromStored: defaults.string(forKey: miniTimerFormDefaultsKey))
         hasBattery = batteryInfo().0 != nil
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

@@ -242,17 +242,17 @@ struct StayAwakeTests {
 
         // Mini-timer form switching (v2.6.1): Settings default,
         // click-to-pin, hover preview, nudge override, hide/show.
-        checkEqual("form: stored pill", miniTimerForm(fromStored: "pill"), .pill)
-        checkEqual("form: stored full", miniTimerForm(fromStored: "full"), .full)
+        checkEqual("form: stored pill", resolvedMiniTimerForm(fromStored: "pill"), .pill)
+        checkEqual("form: stored full", resolvedMiniTimerForm(fromStored: "full"), .full)
         checkEqual("form: missing stored value is pill",
-                   miniTimerForm(fromStored: nil), .pill)
+                   resolvedMiniTimerForm(fromStored: nil), .pill)
         checkEqual("form: unknown stored value is pill",
-                   miniTimerForm(fromStored: "orb"), .pill)
+                   resolvedMiniTimerForm(fromStored: "orb"), .pill)
         checkEqual("form: defaults key", miniTimerFormDefaultsKey, "miniTimerForm")
         checkEqual("form: titles", MiniTimerForm.allCases.map(\.title),
                    ["Pill", "Full timer"])
         checkEqual("form: raw values round-trip",
-                   MiniTimerForm.allCases.map { miniTimerForm(fromStored: $0.rawValue) },
+                   MiniTimerForm.allCases.map { resolvedMiniTimerForm(fromStored: $0.rawValue) },
                    MiniTimerForm.allCases)
 
         // Pill default: starts as pill, hover previews, exit
