@@ -153,9 +153,9 @@ enum StayAwakeMode: String, CaseIterable {
 func displaySleepAllowed(mode: StayAwakeMode?, allowDisplaySleep: Bool,
                          idleKeepScreenAwake: Bool) -> Bool {
     switch mode {
-    case .serious, .breakMode: return false
-    case .idle: return !idleKeepScreenAwake
-    case nil: return allowDisplaySleep
+    case .some(.serious), .some(.breakMode): return false
+    case .some(.idle): return !idleKeepScreenAwake
+    case .none: return allowDisplaySleep
     }
 }
 
@@ -1202,10 +1202,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         let theme = currentTheme
         let dotColor: NSColor
         switch currentMode {
-        case .serious: dotColor = Self.rgb(0.96, 0.65, 0.14)
-        case .idle: dotColor = Self.rgb(0.35, 0.65, 1.0)
-        case .breakMode: dotColor = Self.rgb(0.35, 0.85, 0.45)
-        case nil: dotColor = theme.accent
+        case .some(.serious): dotColor = Self.rgb(0.96, 0.65, 0.14)
+        case .some(.idle): dotColor = Self.rgb(0.35, 0.65, 1.0)
+        case .some(.breakMode): dotColor = Self.rgb(0.35, 0.85, 0.45)
+        case .none: dotColor = theme.accent
         }
         let text = NSMutableAttributedString(
             string: "● ",
@@ -1312,21 +1312,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
     private var modeTitle: String {
         switch currentMode {
-        case .serious: return "📚 Serious"
-        case .idle: return "⬇️ Idle"
-        case .breakMode: return "☕ Break"
-        case nil: return "☕ StayAwake"
+        case .some(.serious): return "📚 Serious"
+        case .some(.idle): return "⬇️ Idle"
+        case .some(.breakMode): return "☕ Break"
+        case .none: return "☕ StayAwake"
         }
     }
     private var modeStatus: String {
         switch currentMode {
-        case .serious: return "Serious — studying / work, screen held awake"
-        case .idle:
+        case .some(.serious): return "Serious — studying / work, screen held awake"
+        case .some(.idle):
             return idleKeepScreenAwake
                 ? "Idle — downloads & jobs, monitor held awake"
                 : "Idle — downloads & jobs, screen may sleep"
-        case .breakMode: return "Break — Mac held awake while you're away"
-        case nil:
+        case .some(.breakMode): return "Break — Mac held awake while you're away"
+        case .none:
             return displaySleepAllowed(mode: nil, allowDisplaySleep: allowDisplaySleep,
                                        idleKeepScreenAwake: idleKeepScreenAwake)
                 ? "ON — system awake, display may sleep"
