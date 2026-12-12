@@ -99,7 +99,7 @@ func isNewerVersion(_ candidate: String, than current: String) -> Bool {
 /// awake quietly for long downloads/jobs; Break holds the Mac for
 /// a short window, then nudges — and lets it sleep if there's no
 /// response within the grace period.
-enum StayAwakeMode: String, CaseIterable {
+enum StayAwakeMode: String, CaseIterable, Equatable, Hashable {
     case serious
     case idle
     case breakMode = "break"
@@ -252,7 +252,7 @@ func modeDurationTitle(_ minutes: Int) -> String {
     return "\(minutes) minutes"
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation {
     // MARK: State
     private var statusItem: NSStatusItem!
     private var assertionID: IOPMAssertionID = 0
@@ -506,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                         alert.messageText = "Couldn't check for updates"
                         alert.informativeText = "The version feed couldn't be reached. Check your connection and try again."
                         alert.addButton(withTitle: "OK")
-                        runModalAlert(alert)
+                        self.runModalAlert(alert)
                     }
                     return
                 }
@@ -1893,14 +1893,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         appMenu.addItem(servicesItem)
         NSApp.servicesMenu = servicesMenu
         appMenu.addItem(.separator())
-        let hide = item("Hide StayAwake", #selector(NSApplication.hide(_:)), key: "h")
+        let hide = item("Hide StayAwake", NSSelectorFromString("hide:"), key: "h")
         hide.target = NSApp
         appMenu.addItem(hide)
-        let hideOthers = item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)),
+        let hideOthers = item("Hide Others", NSSelectorFromString("hideOtherApplications:"),
                               key: "h", modifiers: [.command, .option])
         hideOthers.target = NSApp
         appMenu.addItem(hideOthers)
-        let showAll = item("Show All", #selector(NSApplication.unhideAllApplications(_:)))
+        let showAll = item("Show All", NSSelectorFromString("unhideAllApplications:"))
         showAll.target = NSApp
         appMenu.addItem(showAll)
         appMenu.addItem(.separator())
@@ -1913,11 +1913,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         editMenu.addItem(responderItem("Redo", NSSelectorFromString("redo:"), key: "z",
                                        modifiers: [.command, .shift]))
         editMenu.addItem(.separator())
-        editMenu.addItem(responderItem("Cut", #selector(NSText.cut(_:)), key: "x"))
-        editMenu.addItem(responderItem("Copy", #selector(NSText.copy(_:)), key: "c"))
-        editMenu.addItem(responderItem("Paste", #selector(NSText.paste(_:)), key: "v"))
-        editMenu.addItem(responderItem("Delete", #selector(NSText.delete(_:))))
-        editMenu.addItem(responderItem("Select All", #selector(NSText.selectAll(_:)), key: "a"))
+        editMenu.addItem(responderItem("Cut", NSSelectorFromString("cut:"), key: "x"))
+        editMenu.addItem(responderItem("Copy", NSSelectorFromString("copy:"), key: "c"))
+        editMenu.addItem(responderItem("Paste", NSSelectorFromString("paste:"), key: "v"))
+        editMenu.addItem(responderItem("Delete", NSSelectorFromString("delete:")))
+        editMenu.addItem(responderItem("Select All", NSSelectorFromString("selectAll:"), key: "a"))
 
         // — Modes — the same starts the tiles offer, with the
         // running mode (and its duration) checkmarked.
@@ -1981,7 +1981,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         windowMenu.addItem(responderItem("Minimize", NSSelectorFromString("performMiniaturize:"), key: "m"))
         windowMenu.addItem(responderItem("Zoom", NSSelectorFromString("performZoom:")))
         windowMenu.addItem(.separator())
-        let bringAll = item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
+        let bringAll = item("Bring All to Front", NSSelectorFromString("arrangeInFront:"))
         bringAll.target = NSApp
         windowMenu.addItem(bringAll)
         NSApp.windowsMenu = windowMenu
@@ -2047,11 +2047,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             isIndefinite: isIndefinite, breakNudging: breakNudging,
             currentMode: currentMode, idleKeepScreenAwake: idleKeepScreenAwake)
         switch menuItem.action {
-        case #selector(stopClicked):
+        case #selector(stopClicked)?:
             return state.stopEnabled
-        case #selector(add15Clicked):
+        case #selector(add15Clicked)?:
             return state.add15Enabled
-        case #selector(showPanelClicked), #selector(togglePanelFromAppMenu):
+        case #selector(showPanelClicked)?, #selector(togglePanelFromAppMenu)?:
             return hasSession
         default:
             return true
@@ -2213,7 +2213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                     alert.messageText = "Your StayAwake shortcut couldn't be registered"
                     alert.informativeText = "The shortcut \(self.shortcutDisplayString() ?? "") may already be used by another app. StayAwake still works from its menu — you can pick a different shortcut in Settings → Shortcuts."
                     alert.addButton(withTitle: "OK")
-                    runModalAlert(alert)
+                    self.runModalAlert(alert)
                 }
             }
         }
