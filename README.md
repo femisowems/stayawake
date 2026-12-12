@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/femisowems/stayawake/actions/workflows/build.yml"><img src="https://github.com/femisowems/stayawake/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.5.1-0f766e" alt="Version v2.5.1"></a>
+  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.6.0-0f766e" alt="Version v2.6.0"></a>
   <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/github/downloads/femisowems/stayawake/total" alt="Downloads"></a>
   <a href="https://github.com/femisowems/stayawake/blob/main/LICENSE"><img src="https://img.shields.io/github/license/femisowems/stayawake" alt="License"></a>
 </p>
@@ -34,7 +34,7 @@ countdown, the end time, and Hide / +15 min / Stop controls.*
 
 ![StayAwake Settings, Appearance tab](screenshot-settings.png)
 
-*Settings → Appearance: the four themes as swatches, with a live preview
+*Settings → Appearance: the six themes as swatches, with a live preview
 of the mini timer restyling as you pick.*
 
 ---
@@ -44,22 +44,37 @@ of the mini timer restyling as you pick.*
 - **Menu bar app, no Dock icon** — a native coffee-cup glyph (SF Symbol,
   adapts to light/dark menu bars) with a live countdown while a session
   runs, a moon glyph when off.
-- **Preset durations** — 15 min, 30 min, 1 hour, 2 hours, 4 hours, 8 hours.
-- **Custom duration** — enter any number of minutes.
-- **Indefinite mode** — stay awake until you stop it.
-- **Floating mini timer** — a compact 320×188 panel that is *truly* always
-  on top: it floats above other windows, follows you across Spaces, shows
-  over full-screen apps, and can be dragged anywhere. It shows the live
-  countdown (or elapsed time in indefinite mode), a progress bar, the end
-  time, and **+15 min**, **Stop**, and **Hide** buttons. Starting a session
-  pops it to the top-right of your screen; *Show mini timer* in the menu
-  brings it back.
+- **Three modes** (v2.6) — one-tap tiles with duration pills at the top
+  of the menu, each behaving differently:
+  - **Serious** — studying / getting work done at the desk. System and
+    screen held awake, mini-timer pill visible. 2h / 4h / 8h / ∞
+    (default 4h).
+  - **Idle** — long downloads and long-running jobs while you're away.
+    System held awake and the **monitor kept awake by default** (toggle
+    it off to let the screen sleep instead); quiet — menu-bar countdown
+    only. 2h / 4h / 8h / ∞ (default 8h).
+  - **Break** — stepping away from the desk for 15 / 30 / 45 minutes.
+    When the break ends you get a gentle nudge — **I'm back**,
+    **+5 min**, or **Let it sleep** — and if there's no response within
+    two minutes the session ends so the Mac may sleep.
+- **Preset durations** — 15 min, 30 min, 1 hour, 2 hours, 4 hours, 8 hours
+  (under *More durations (no mode)*), plus custom minutes per mode and
+  indefinite sessions.
+- **Floating mini timer** — a capsule pill in the corner showing the mode
+  and live countdown, expanding on hover or click to the rounded card
+  (progress bar, end time, **+15 min**, **Stop**, and **Hide**). It is
+  *truly* always on top: it floats above other windows, follows you
+  across Spaces, shows over full-screen apps, and the card can be dragged
+  anywhere. *Show mini timer* in the menu brings it back.
 - **Real sleep prevention** — IOKit power management assertions prevent
   system sleep for the whole session; display sleep is also prevented
   unless you turn it off (below).
-- **Allow display to sleep** (optional) — keep the *system* working while
-  letting the screen go dark, for overnight jobs.
-- **Battery safeguards**
+- **Allow display to sleep** (optional, no-mode sessions) — keep the
+  *system* working while letting the screen go dark, for overnight jobs.
+  Mode sessions follow their own rule (above); Idle's is the
+  **Idle: keep monitor awake** toggle in the menu and Settings → General.
+- **Battery safeguards** (laptops only — on a desktop with no battery
+  these menu items are hidden and the Settings controls sit dormant)
   - *Stop on low battery* (on by default): the session ends automatically
     if the battery reaches 20% while discharging, so an unattended laptop
     never drains itself flat.
@@ -77,20 +92,23 @@ of the mini timer restyling as you pick.*
   already in your menu bar when you log in. Every push to this repo is
   also compiled by GitHub Actions on a macOS runner, with the built app
   attached to the run as a downloadable artifact.
-- **Four panel themes** — the mini timer comes in *Midnight Teal*
-  (default, matches the icon), *Graphite*, *Daylight*, and *Amber Dusk*,
-  switchable from the menu's **Theme** submenu and remembered between
-  launches. Themes are solid colour sets, so the countdown stays
-  readable against any desktop — the old translucent HUD could wash its
-  white text out to near-invisible on light backgrounds.
+- **Six panel themes** — the mini timer comes in *Midnight Teal*
+  (default, matches the icon), *Graphite*, *Daylight*, *Amber Dusk*,
+  *Frosted Glass*, and *High Contrast*, switchable from the menu's
+  **Theme** submenu and remembered between launches. Themes are solid
+  colour sets, so the countdown stays readable against any desktop —
+  the old translucent HUD could wash its white text out to
+  near-invisible on light backgrounds, which is why Frosted Glass is
+  near-opaque and never the default.
 - **A Settings window of its own** — **Settings…** (⌘,) opens a
   five-tab window: *General* (launch at login, activate at launch,
-  activate on left-click, mini timer on start), *Appearance* (the four
-  themes as swatches with a **live preview** of the mini timer, plus a
-  dimmed menu bar icon while off), *Shortcuts* (a recordable global
-  hotkey, ⌃⌥⌘S by default), *Advanced* (default duration, display
-  sleep, pause while the screen is locked, battery options, end-of-
-  session sound), and *Updates* (the current version, update status,
+  activate on left-click, mini timer on start, Idle keep-monitor-awake),
+  *Appearance* (the six themes as swatches with a **live preview** of the
+  mini timer, plus a dimmed menu bar icon while off), *Shortcuts* (a
+  recordable global hotkey, ⌃⌥⌘S by default), *Advanced* (default
+  duration, per-mode default durations, display sleep, pause while the
+  screen is locked, battery options — dormant with no battery — and
+  end-of-session sound), and *Updates* (the current version, update status,
   and a Check for Updates button). Every setting ships with a sensible default already
   selected and persists between launches; on an existing install the
   window simply shows your current values.
@@ -237,24 +255,27 @@ Click the menu bar icon to open the menu:
 
 | Action | What it does |
 | --- | --- |
-| **15m / 30m / 1h / 2h / 4h / 8h** | Start a timed session for that long. |
-| **Custom minutes…** | Start a session for any duration you enter. |
-| **Indefinitely** | Stay awake until you choose Stop. |
-| **Stop** | End the current session immediately. |
-| **Show mini timer** | Bring the floating mini timer panel back if you hid it. |
-| **Allow display to sleep while awake** | Toggle: system stays awake, screen may sleep. |
-| **Stop on low battery (≤20%)** | Toggle: auto-stop at 20% battery while unplugged (default on). |
-| **Deactivate when switching to battery** | Toggle: end the session when unplugged (default off). |
-| **Theme →** | Pick the mini timer's colour theme: Midnight Teal, Graphite, Daylight, or Amber Dusk. |
+| **Serious / Idle / Break tiles** | Tap a duration pill (2h/4h/8h/∞ for Serious & Idle, 15m/30m/45m for Break) to start that mode for that long; tap the tile itself for the mode's default. The running/last mode is highlighted. |
+| **Custom minutes →** | Start any mode (or a no-mode session) for a duration you enter. |
+| **More durations (no mode) →** | The classic presets: 15m / 30m / 1h / 2h / 4h / 8h / indefinitely. |
+| **Show mini timer** | Bring the floating pill/card back if you hid it. |
+| **Add 15 minutes** | Extend the running timed session. |
+| **Deactivate** | End the current session immediately. |
+| **Idle: keep monitor awake** | Toggle: Idle holds the monitor awake (default on) or lets the screen sleep. |
+| **Stop at 20% battery** | Laptop only (hidden on a desktop): auto-stop at 20% battery while unplugged (default on). |
+| **Deactivate when switching to battery** | Laptop only: end the session when unplugged (default off). |
+| **Theme →** | Pick the mini timer's theme: Midnight Teal, Graphite, Daylight, Amber Dusk, Frosted Glass, or High Contrast. |
 | **Launch at login** | Toggle automatic start at login (macOS 13+). The menu also shows the current version at the top. |
-| **Settings…** (⌘,) | Open the Settings window: General, Appearance (theme swatches with a live mini-timer preview), Shortcuts (recordable global hotkey, ⌃⌥⌘S by default), Advanced (default duration, pause while locked, battery options, end-of-session sound), and Updates (version, update status, check button). |
+| **Settings…** (⌘,) | Open the Settings window: General (incl. Idle monitor toggle), Appearance (theme swatches with a live preview), Shortcuts (recordable global hotkey, ⌃⌥⌘S by default), Advanced (default + per-mode durations, pause while locked, battery options, end-of-session sound), and Updates. |
 | **Check for Updates…** | Check the version feed now; offers a one-click install when a newer version exists, and flashes "✓ Up to date" in the menu bar when it doesn't. |
 | **Quit StayAwake** | Quit the app (also ends any session). |
 
 While a session runs, the menu bar shows ☕ plus the time remaining, and
-the mini timer counts down with a progress bar and the exact end time.
-Use **+15 min** on the mini timer to extend a session without reopening
-the menu, or **Stop** to end it on the spot.
+the mini-timer pill shows the mode and countdown in the corner — hover or
+click it to expand the card with the progress bar and exact end time. Use
+**+15 min** on the card to extend a session without reopening the menu, or
+**Stop** to end it on the spot. Idle runs quietly with no pill; Break ends
+with the I'm back / +5 min / Let it sleep nudge.
 
 ### Good to know
 
@@ -271,16 +292,19 @@ drive it:
 
 | URL | Effect |
 | --- | --- |
-| `stayawake://activate?minutes=30` | Start a 30-minute session (any number works) |
+| `stayawake://activate?mode=serious&minutes=240` | Start Serious for 4 hours |
+| `stayawake://activate?mode=idle` | Start Idle for its Settings default (8h) |
+| `stayawake://activate?mode=break&minutes=30` | Start a 30-minute Break |
+| `stayawake://activate?minutes=30` | Start a 30-minute no-mode session (any number works) |
 | `stayawake://activate` | Start an indefinite session |
 | `stayawake://deactivate` | End the current session |
 | `stayawake://toggle` | Start (indefinite) if off, stop if on |
-| `stayawake://toggle?minutes=45` | Toggle with a 45-minute session |
+| `stayawake://toggle?mode=serious` | Toggle a Serious session at its default |
 
 From Terminal:
 
 ```sh
-open "stayawake://activate?minutes=60"
+open "stayawake://activate?mode=serious&minutes=240"
 ```
 
 In **Shortcuts**, use the *Open URLs* action with one of the URLs above —
@@ -380,5 +404,5 @@ download.
 
 ---
 
-Built by [Femi Sowemimo](https://github.com/femisowems) (StarterDev) for
+Built by StarterDev for
 a single job: a Mac that stays awake while the work finishes.

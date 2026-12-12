@@ -1,4 +1,4 @@
-// StayAwake logic tests (v2.5.0).
+// StayAwake logic tests (v2.6.0).
 //
 // Built only by run-tests.sh, which CI runs before the app
 // build: bash run-tests.sh (it strips the app entry from
@@ -86,6 +86,85 @@ struct StayAwakeTests {
         checkEqual("modifiers: shift", AppDelegate.carbonModifiers(from: .shift), 512)
         checkEqual("modifiers: default combo", AppDelegate.carbonModifiers(from: [.control, .option, .command]), 6400)
         checkEqual("modifiers: none", AppDelegate.carbonModifiers(from: []), 0)
+
+        // Three modes (v2.6): durations, defaults, panel and
+        // display-sleep behaviour per mode.
+        checkEqual("mode: serious durations", StayAwakeMode.serious.durations, [120, 240, 480, 0])
+        checkEqual("mode: idle durations", StayAwakeMode.idle.durations, [120, 240, 480, 0])
+        checkEqual("mode: break durations", StayAwakeMode.breakMode.durations, [15, 30, 45])
+        checkEqual("mode: serious default 4h", StayAwakeMode.serious.factoryDefaultMinutes, 240)
+        checkEqual("mode: idle default 8h", StayAwakeMode.idle.factoryDefaultMinutes, 480)
+        checkEqual("mode: break default 15m", StayAwakeMode.breakMode.factoryDefaultMinutes, 15)
+        check("mode: defaults are offered durations",
+              StayAwakeMode.allCases.allSatisfy { $0.durations.contains($0.factoryDefaultMinutes) })
+        check("mode: serious shows panel", StayAwakeMode.serious.showsPanelOnStart)
+        check("mode: idle is quiet", !StayAwakeMode.idle.showsPanelOnStart)
+        check("mode: break shows panel", StayAwakeMode.breakMode.showsPanelOnStart)
+        checkEqual("mode: pill label minutes", StayAwakeMode.durationLabel(45), "45m")
+        checkEqual("mode: pill label hours", StayAwakeMode.durationLabel(240), "4h")
+        checkEqual("mode: pill label indefinite", StayAwakeMode.durationLabel(0), "∞")
+        checkEqual("mode: raw values", StayAwakeMode.allCases.map(\.rawValue),
+                   ["serious", "idle", "break"])
+
+        // Display sleep per mode, incl. the Idle monitor toggle.
+        check("display: serious holds screen",
+              !displaySleepAllowed(mode: .serious, allowDisplaySleep: true, idleKeepScreenAwake: false))
+        check("display: break holds screen",
+              !displaySleepAllowed(mode: .breakMode, allowDisplaySleep: true, idleKeepScreenAwake: false))
+        check("display: idle keeps monitor by default",
+              !displaySleepAllowed(mode: .idle, allowDisplaySleep: false, idleKeepScreenAwake: true))
+        check("display: idle toggle lets screen sleep",
+              displaySleepAllowed(mode: .idle, allowDisplaySleep: false, idleKeepScreenAwake: false))
+        check("display: idle ignores legacy toggle",
+              !displaySleepAllowed(mode: .idle, allowDisplaySleep: true, idleKeepScreenAwake: true))
+        check("display: no-mode follows legacy toggle on",
+              displaySleepAllowed(mode: nil, allowDisplaySleep: true, idleKeepScreenAwake: true))
+        check("display: no-mode follows legacy toggle off",
+              !displaySleepAllowed(mode: nil, allowDisplaySleep: false, idleKeepScreenAwake: false))
+
+        // Desktop-first: battery controls hide with no battery.
+        check("battery controls: hidden on desktop", !batteryControlsVisible(hasBattery: false))
+        check("battery controls: shown on laptop", batteryControlsVisible(hasBattery: true))
+
+        // Break nudge/grace phases.
+        checkEqual("break: before deadline running", breakPhase(secondsPastDeadline: -60), .running)
+        checkEqual("break: at deadline nudging", breakPhase(secondsPastDeadline: 0), .nudging)
+        checkEqual("break: inside grace nudging",
+                   breakPhase(secondsPastDeadline: breakGraceSeconds - 1), .nudging)
+        checkEqual("break: grace expired", breakPhase(secondsPastDeadline: breakGraceSeconds), .expired)
+        checkEqual("break: long past expired", breakPhase(secondsPastDeadline: 3600), .expired)
+
+        // Resolved minutes: explicit wins, defaults fill gaps,
+        // indefinite honoured except for Break.
+        checkEqual("resolve: explicit wins",
+                   resolvedMinutes(mode: .serious, requested: 90, modeDefault: 240), 90)
+        checkEqual("resolve: missing uses default",
+                   resolvedMinutes(mode: .idle, requested: nil, modeDefault: 480), 480)
+        checkEqual("resolve: serious indefinite",
+                   resolvedMinutes(mode: .serious, requested: 0, modeDefault: 240), 0)
+        checkEqual("resolve: break indefinite falls back",
+                   resolvedMinutes(mode: .breakMode, requested: 0, modeDefault: 15), 15)
+        checkEqual("resolve: break missing uses default",
+                   resolvedMinutes(mode: .breakMode, requested: nil, modeDefault: 30), 30)
+
+        // URL parsing: mode form + legacy backward compatibility.
+        let modeURL = parseStayAwakeURL(URL(string: "stayawake://activate?mode=serious&minutes=240")!)
+        checkEqual("url: mode action", modeURL.action, "activate")
+        checkEqual("url: mode parsed", modeURL.mode, .serious)
+        checkEqual("url: mode minutes", modeURL.minutes, 240)
+        let breakURL = parseStayAwakeURL(URL(string: "stayawake://activate?mode=break")!)
+        checkEqual("url: break mode", breakURL.mode, .breakMode)
+        check("url: break no minutes", breakURL.minutes == nil)
+        let idleURL = parseStayAwakeURL(URL(string: "stayawake://toggle?mode=IDLE")!)
+        checkEqual("url: mode case-insensitive", idleURL.mode, .idle)
+        let legacyURL = parseStayAwakeURL(URL(string: "stayawake://activate?minutes=30")!)
+        check("url: legacy has no mode", legacyURL.mode == nil)
+        checkEqual("url: legacy minutes", legacyURL.minutes, 30)
+        let badURL = parseStayAwakeURL(URL(string: "stayawake://activate?mode=party&minutes=10")!)
+        check("url: unknown mode ignored", badURL.mode == nil)
+        checkEqual("url: unknown mode keeps minutes", badURL.minutes, 10)
+        let stopURL = parseStayAwakeURL(URL(string: "stayawake://deactivate")!)
+        checkEqual("url: deactivate action", stopURL.action, "deactivate")
 
         print("—")
         if failedChecks == 0 {
