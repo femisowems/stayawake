@@ -43,7 +43,11 @@ of the mini timer restyling as you pick.*
 
 - **Menu bar app, no Dock icon** — a native coffee-cup glyph (SF Symbol,
   adapts to light/dark menu bars) with a live countdown while a session
-  runs, a moon glyph when off.
+  runs, a moon glyph when off. While a Settings or About window is open,
+  StayAwake also gets a real application menu bar (**StayAwake · Edit ·
+  Modes · View · Window · Help**) and a Dock icon; close the last window
+  and it goes back to menu-bar-only. The floating pill never steals
+  focus from the app you're working in.
 - **Three modes** (v2.6) — one-tap tiles with duration pills at the top
   of the menu, each behaving differently:
   - **Serious** — studying / getting work done at the desk. System and
@@ -277,10 +281,23 @@ click it to expand the card with the progress bar and exact end time. Use
 **Stop** to end it on the spot. Idle runs quietly with no pill; Break ends
 with the I'm back / +5 min / Let it sleep nudge.
 
+Open **Settings…** (or **About StayAwake**) and StayAwake takes over the
+top-of-screen menu bar like a regular app — **StayAwake** (About, Check
+for Updates, Settings ⌘,, Services, Hide, Quit ⌘Q), **Edit** (for text
+fields), **Modes** (start Serious/Idle/Break with durations, Add 15
+Minutes, Stop Session, the Idle keep-monitor-awake toggle, with a
+checkmark on the running mode), **View** (Theme, Show/Hide Mini Timer),
+**Window**, and **Help** — plus a Dock icon. Close the last window and
+both go away again, handing the menu bar back to the app you were in.
+Hovering or clicking the pill never does this: it stays non-activating
+so your study/work app keeps focus.
+
 ### Good to know
 
 - Closing the mini timer panel (**Hide**) does **not** end the session —
   the countdown in the menu bar keeps running.
+- The Dock icon and application menus only appear while a Settings or
+  About window is open; the rest of the time StayAwake is menu-bar-only.
 - Quitting the app, shutting down, or closing the lid ends a session.
 - Settings apply immediately and persist across relaunches — set them
   once.

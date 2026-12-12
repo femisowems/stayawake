@@ -166,6 +166,80 @@ struct StayAwakeTests {
         let stopURL = parseStayAwakeURL(URL(string: "stayawake://deactivate")!)
         checkEqual("url: deactivate action", stopURL.action, "deactivate")
 
+        // Application menu bar (v2.6, Variation A): structure,
+        // activation state machine, Modes menu state.
+        checkEqual("app menu: top-level menus", appMenuTitles,
+                   ["StayAwake", "Edit", "Modes", "View", "Window", "Help"])
+        check("app menu: no File menu", !appMenuTitles.contains("File"))
+        checkEqual("themes: six in menu order", panelThemeNames,
+                   ["Midnight Teal", "Graphite", "Daylight",
+                    "Amber Dusk", "Frosted Glass", "High Contrast"])
+        check("themes: names unique", Set(panelThemeNames).count == panelThemeNames.count)
+        checkEqual("themes: Midnight Teal is the default", panelThemeNames.first, "Midnight Teal")
+
+        // Activation: accessory unless a real window is open or a
+        // modal alert is up. The pill/card never counts.
+        check("activation: idle is accessory",
+              !isRegularActivation(realWindowCount: 0, modalCount: 0))
+        check("activation: Settings open is regular",
+              isRegularActivation(realWindowCount: 1, modalCount: 0))
+        check("activation: Settings + About is regular",
+              isRegularActivation(realWindowCount: 2, modalCount: 0))
+        check("activation: modal alert is regular",
+              isRegularActivation(realWindowCount: 0, modalCount: 1))
+        check("activation: alert over Settings stays regular",
+              isRegularActivation(realWindowCount: 1, modalCount: 1))
+        check("activation: last window closed drops back",
+              !isRegularActivation(realWindowCount: 0, modalCount: 0))
+
+        // Modes menu state derivation.
+        let offState = modesMenuState(hasSession: false, isActive: false,
+                                      isIndefinite: false, breakNudging: false,
+                                      currentMode: nil, idleKeepScreenAwake: true)
+        check("modes menu: off checks nothing", offState.checkedMode == nil)
+        check("modes menu: off disables Add 15", !offState.add15Enabled)
+        check("modes menu: off disables Stop", !offState.stopEnabled)
+        check("modes menu: idle toggle reflects on", offState.idleKeepMonitorAwake)
+        let seriousState = modesMenuState(hasSession: true, isActive: true,
+                                          isIndefinite: false, breakNudging: false,
+                                          currentMode: .serious, idleKeepScreenAwake: false)
+        checkEqual("modes menu: serious checked", seriousState.checkedMode, .serious)
+        check("modes menu: timed session enables Add 15", seriousState.add15Enabled)
+        check("modes menu: running session enables Stop", seriousState.stopEnabled)
+        check("modes menu: idle toggle reflects off", !seriousState.idleKeepMonitorAwake)
+        let indefiniteState = modesMenuState(hasSession: true, isActive: true,
+                                             isIndefinite: true, breakNudging: false,
+                                             currentMode: .idle, idleKeepScreenAwake: true)
+        checkEqual("modes menu: idle checked", indefiniteState.checkedMode, .idle)
+        check("modes menu: indefinite disables Add 15", !indefiniteState.add15Enabled)
+        check("modes menu: indefinite still stops", indefiniteState.stopEnabled)
+        let nudgeState = modesMenuState(hasSession: true, isActive: true,
+                                        isIndefinite: false, breakNudging: true,
+                                        currentMode: .breakMode, idleKeepScreenAwake: true)
+        checkEqual("modes menu: break checked while nudging", nudgeState.checkedMode, .breakMode)
+        check("modes menu: nudge disables Add 15", !nudgeState.add15Enabled)
+        check("modes menu: nudge can let it sleep", nudgeState.stopEnabled)
+        let pausedState = modesMenuState(hasSession: true, isActive: false,
+                                         isIndefinite: false, breakNudging: false,
+                                         currentMode: .serious, idleKeepScreenAwake: true)
+        check("modes menu: paused disables Add 15", !pausedState.add15Enabled)
+        check("modes menu: paused still stops", pausedState.stopEnabled)
+        let noModeState = modesMenuState(hasSession: true, isActive: true,
+                                         isIndefinite: false, breakNudging: false,
+                                         currentMode: nil, idleKeepScreenAwake: true)
+        check("modes menu: no-mode session checks nothing", noModeState.checkedMode == nil)
+        check("modes menu: no-mode session can stop", noModeState.stopEnabled)
+
+        // Modes submenu duration titles match the tiles.
+        checkEqual("duration title: indefinite", modeDurationTitle(0), "Indefinitely")
+        checkEqual("duration title: minutes", modeDurationTitle(15), "15 minutes")
+        checkEqual("duration title: one hour", modeDurationTitle(60), "1 hour")
+        checkEqual("duration title: hours", modeDurationTitle(240), "4 hours")
+        check("duration title: every mode duration titled",
+              StayAwakeMode.allCases.allSatisfy { mode in
+                  mode.durations.allSatisfy { !modeDurationTitle($0).isEmpty }
+              })
+
         print("—")
         if failedChecks == 0 {
             print("ALL \(totalChecks) CHECKS PASSED")
