@@ -13,7 +13,9 @@
 //     corner; hover previews the rounded card, clicking the pill
 //     switches to the full mini timer and it stays (the card's
 //     chevron switches back), and Settings picks which form a
-//     session starts in (v2.6.1) —
+//     session starts in (v2.6.1); drag the pill or card anywhere
+//     and it stays where you drop it, right-click either form to
+//     switch between Pill and Mini Timer (v2.6.2) —
 //     level .floating, joins all Spaces, visible over other apps
 //     and in full screen, draggable, with countdown/elapsed,
 //     progress bar, end time, +15 min and Stop
@@ -369,6 +371,168 @@ struct MiniTimerFormState: Equatable {
     /// Hide/Show retain the current form exactly as it was.
     mutating func panelHidden() {}
     mutating func panelShown() {}
+
+    /// Right-click menu pick (v2.6.2): Mini Timer pins the card
+    /// open, Pill collapses back (hover suppressed, like the
+    /// chevron). The Break nudge keeps the card pinned whatever
+    /// is picked, until it is answered.
+    mutating func contextMenuPicked(_ form: MiniTimerForm) {
+        switch form {
+        case .full: pillClicked()
+        case .pill: if !nudging { collapseClicked() }
+        }
+    }
+}
+
+/// Which form the right-click menu checkmarks: whatever is on
+/// screen right now — the card (pinned, hover preview, or the
+/// Break nudge) reads as Mini Timer, the capsule as Pill.
+func contextMenuCheckedForm(isExpanded: Bool) -> MiniTimerForm {
+    isExpanded ? .full : .pill
+}
+
+// MARK: Panel drag + position (v2.6.2, pure helpers)
+
+/// Movement (points) before a press on the pill/card counts as
+/// a drag instead of a click, so click-to-pin and the card
+/// buttons keep working exactly as before.
+let panelDragThreshold: CGFloat = 4
+
+func isDragMovement(from start: NSPoint, to current: NSPoint,
+                    threshold: CGFloat = panelDragThreshold) -> Bool {
+    hypot(current.x - start.x, current.y - start.y) > threshold
+}
+
+/// UserDefaults keys for the dragged panel position, stored as
+/// the panel's top-right anchor point (the corner form switches
+/// grow/shrink from), so pill <-> card never jumps corners.
+let panelAnchorXDefaultsKey = "miniTimerAnchorX"
+let panelAnchorYDefaultsKey = "miniTimerAnchorY"
+
+/// Stored anchor -> point. Missing or non-finite values (every
+/// pre-2.6.2 install) mean no saved position: the panel starts
+/// at the default top-right spot.
+func resolvedPanelAnchor(storedX: Double?, storedY: Double?) -> NSPoint? {
+    guard let storedX, let storedY, storedX.isFinite, storedY.isFinite
+    else { return nil }
+    return NSPoint(x: storedX, y: storedY)
+}
+
+/// Clamp a panel frame fully inside one of the visible screen
+/// frames: the screen it overlaps most, or — when it overlaps
+/// none (display unplugged, resolution changed) — the screen
+/// whose centre is nearest. The panel can never be dropped or
+/// restored somewhere it can't be seen or grabbed.
+func clampedPanelFrame(_ frame: NSRect, visibleFrames: [NSRect]) -> NSRect {
+    guard !visibleFrames.isEmpty else { return frame }
+    func overlapArea(_ visible: NSRect) -> CGFloat {
+        let hit = frame.intersection(visible)
+        return hit.isNull ? 0 : hit.width * hit.height
+    }
+    func centreDistance(_ visible: NSRect) -> CGFloat {
+        hypot(frame.midX - visible.midX, frame.midY - visible.midY)
+    }
+    let target = visibleFrames.max { a, b in
+        let (oa, ob) = (overlapArea(a), overlapArea(b))
+        if oa != ob { return oa < ob }
+        return centreDistance(a) > centreDistance(b)
+    }!
+    var clamped = frame
+    clamped.origin.x = min(max(frame.origin.x, target.minX),
+                           max(target.minX, target.maxX - frame.width))
+    clamped.origin.y = min(max(frame.origin.y, target.minY),
+                           max(target.minY, target.maxY - frame.height))
+    return clamped
+}
+
+/// Frame for a form size grown/shrunk from the top-right anchor
+/// (expanding grows left/down from where the pill sits,
+/// collapsing shrinks back to the same corner), clamped on
+/// screen.
+func anchoredPanelFrame(anchor: NSPoint, size: NSSize,
+                        visibleFrames: [NSRect]) -> NSRect {
+    clampedPanelFrame(
+        NSRect(x: anchor.x - size.width, y: anchor.y - size.height,
+               width: size.width, height: size.height),
+        visibleFrames: visibleFrames)
+}
+
+/// Manual press tracking shared by the pill, the card buttons
+/// and the card background: a press that moves past the drag
+/// threshold drags the panel and never fires a click on
+/// release; a press that stays put is a click. Returns whether
+/// it dragged and where the mouse was released (window coords).
+func trackPanelDrag(start: NSPoint, window: NSWindow?,
+                    onBegan: (NSPoint) -> Void,
+                    onMoved: (NSPoint) -> Void,
+                    onEnded: () -> Void) -> (dragged: Bool, upLocation: NSPoint) {
+    var dragging = false
+    while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+        if next.type == .leftMouseUp {
+            if dragging { onEnded() }
+            return (dragging, next.locationInWindow)
+        }
+        let location = NSEvent.mouseLocation
+        if !dragging && isDragMovement(from: start, to: location) {
+            dragging = true
+            onBegan(start)
+        }
+        if dragging { onMoved(location) }
+    }
+    return (dragging, .zero)
+}
+
+/// A button that can also drag the panel: press-and-move past
+/// the threshold drags (the click never fires), a plain press
+/// clicks as usual. Used for the pill and every card button,
+/// so the whole surface is grabbable.
+final class PanelDragButton: NSButton {
+    var onDragBegan: ((NSPoint) -> Void)?
+    var onDragMoved: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        isHighlighted = true
+        let result = trackPanelDrag(
+            start: NSEvent.mouseLocation, window: window,
+            onBegan: { [weak self] start in
+                self?.isHighlighted = false
+                self?.onDragBegan?(start)
+            },
+            onMoved: { [weak self] location in self?.onDragMoved?(location) },
+            onEnded: { [weak self] in self?.onDragEnded?() })
+        isHighlighted = false
+        if !result.dragged,
+           bounds.contains(convert(result.upLocation, from: nil)) {
+            sendAction(action, to: target)
+        }
+    }
+}
+
+/// The card/pill background: same drag tracking, no click
+/// action of its own.
+final class PanelContentView: NSView {
+    var onDragBegan: ((NSPoint) -> Void)?
+    var onDragMoved: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        _ = trackPanelDrag(
+            start: NSEvent.mouseLocation, window: window,
+            onBegan: { [weak self] start in self?.onDragBegan?(start) },
+            onMoved: { [weak self] location in self?.onDragMoved?(location) },
+            onEnded: { [weak self] in self?.onDragEnded?() })
+    }
+}
+
+/// Labels and the progress bar sit on the card background but
+/// must not swallow presses: hit-testing passes through to the
+/// content view, so dragging works from anywhere on the card.
+final class PassThroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+final class PassThroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation {
@@ -599,7 +763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.2"
     }
 
     func checkForUpdate(manual: Bool = false) {
@@ -933,6 +1097,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var pillText = "☕ StayAwake"
     private let pillSize = NSSize(width: 232, height: 44)
     private let cardSize = NSSize(width: 320, height: 188)
+    /// Dragged position (v2.6.2): the panel's top-right anchor,
+    /// persisted across form switches, sessions and relaunches.
+    /// Nil until the panel first shows (saved anchor or the
+    /// default top-right spot).
+    private var panelAnchor: NSPoint?
+    private var dragStartMouse: NSPoint?
+    private var dragStartAnchor: NSPoint?
+    /// Right-click Pill / Mini Timer menu (v2.6.2), shared by
+    /// the pill, the card background and every card button;
+    /// rebuilt on open so checkmarks are always current.
+    private var panelContextMenu: NSMenu?
 
     // MARK: Lifecycle
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -991,6 +1166,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // stored values mean Pill (see resolvedMiniTimerForm(fromStored:)).
         miniTimerForm = resolvedMiniTimerForm(
             fromStored: defaults.string(forKey: miniTimerFormDefaultsKey))
+        // Dragged panel position (v2.6.2): restored when stored;
+        // clamped into a visible screen when the panel shows, so
+        // a display change can never strand it off-screen.
+        panelAnchor = resolvedPanelAnchor(
+            storedX: defaults.object(forKey: panelAnchorXDefaultsKey) as? Double,
+            storedY: defaults.object(forKey: panelAnchorYDefaultsKey) as? Double)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil)
         hasBattery = batteryInfo().0 != nil
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // The application menu bar exists from launch; it only
@@ -1306,7 +1491,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                         defer: false)
         p.level = .floating                                   // always on top
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.isMovableByWindowBackground = true                  // drag it anywhere
+        // Dragging is manual (v2.6.2): press-and-move past a
+        // small threshold drags from the pill, the card
+        // background or any button, without firing clicks.
+        p.isMovableByWindowBackground = false
         p.hidesOnDeactivate = false
         p.backgroundColor = .clear
         p.isOpaque = false
@@ -1314,7 +1502,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
         // Solid themed surface (replaces the old translucent HUD view,
         // whose white text washed out against light backgrounds).
-        let effect = NSView(frame: rect)
+        let effect = PanelContentView(frame: rect)
+        wirePanelDrag(effect)
         effect.wantsLayer = true
         effect.layer?.cornerRadius = 14
         effect.layer?.masksToBounds = true
@@ -1322,7 +1511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         panelView = effect
 
         func label(_ frame: NSRect, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
-            let field = NSTextField(frame: frame)
+            let field = PassThroughLabel(frame: frame)
             field.isEditable = false
             field.isBezeled = false
             field.drawsBackground = false
@@ -1350,10 +1539,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
         // Custom progress bar (track + fill) so the theme controls its
         // colours exactly — NSProgressIndicator can't be tinted reliably.
-        let track = NSView(frame: NSRect(x: 16, y: 70, width: 288, height: 10))
+        let track = PassThroughView(frame: NSRect(x: 16, y: 70, width: 288, height: 10))
         track.wantsLayer = true
         track.layer?.cornerRadius = 5
-        let fill = NSView(frame: NSRect(x: 0, y: 0, width: 0, height: 10))
+        let fill = PassThroughView(frame: NSRect(x: 0, y: 0, width: 0, height: 10))
         fill.wantsLayer = true
         fill.layer?.cornerRadius = 5
         track.addSubview(fill)
@@ -1362,7 +1551,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         progressFill = fill
 
         func button(_ title: String, x: CGFloat, action: Selector) -> NSButton {
-            let b = NSButton(title: title, target: self, action: action)
+            let b = PanelDragButton(title: title, target: self, action: action)
+            wirePanelDrag(b)
             b.frame = NSRect(x: x, y: 12, width: 64, height: 26)
             b.bezelStyle = .rounded
             b.isBordered = true
@@ -1377,8 +1567,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // Collapse-to-pill chevron in the card header (v2.6.1):
         // the way back from a pinned full mini timer to the pill.
         // Hidden during the Break nudge, which pins the card.
-        let collapse = NSButton(title: "⌄", target: self,
-                                action: #selector(collapseClicked))
+        let collapse = PanelDragButton(title: "⌄", target: self,
+                                       action: #selector(collapseClicked))
+        wirePanelDrag(collapse)
         collapse.frame = NSRect(x: 276, y: 152, width: 28, height: 24)
         collapse.bezelStyle = .rounded
         collapse.toolTip = "Collapse to pill"
@@ -1389,7 +1580,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // The collapsed capsule pill is one big borderless button:
         // mode + countdown; hover previews the card, click switches
         // to the full mini timer and it stays.
-        let pill = NSButton(title: pillText, target: self, action: #selector(pillClicked))
+        let pill = PanelDragButton(title: pillText, target: self, action: #selector(pillClicked))
+        wirePanelDrag(pill)
         pill.frame = effect.bounds
         pill.autoresizingMask = [.width, .height]
         pill.isBordered = false
@@ -1403,12 +1595,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             rect: .zero,
             options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self, userInfo: nil))
+        // Right-click (or Control-click) anywhere on the pill or
+        // card offers Pill / Mini Timer (v2.6.2). One shared
+        // menu; menuNeedsUpdate rebuilds it on open.
+        let contextMenu = NSMenu()
+        contextMenu.delegate = self
+        contextMenu.autoenablesItems = false
+        panelContextMenu = contextMenu
+        effect.menu = contextMenu
+        pill.menu = contextMenu
+        collapse.menu = contextMenu
+        for button in panelButtons { button.menu = contextMenu }
         applyTheme()
 
-        // Default spot: top-right of the main screen, below the menu bar.
-        if let screen = NSScreen.main {
+        // Position: the dragged anchor restored from last time,
+        // or the default spot — top-right of the main screen,
+        // below the menu bar. setPanelExpanded clamps either
+        // into a visible screen.
+        if panelAnchor == nil, let screen = NSScreen.main {
             let visible = screen.visibleFrame
-            p.setFrameOrigin(NSPoint(x: visible.maxX - 336, y: visible.maxY - 204))
+            panelAnchor = NSPoint(x: visible.maxX - 16, y: visible.maxY - 16)
         }
         panel = p
         setPanelExpanded(formState.isExpanded)
@@ -1480,22 +1686,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         for (button, title) in zip(panelButtons, titles) { button.title = title }
     }
 
-    /// Resize pill <-> card anchored at the top-right corner, so
-    /// expanding grows left/down from where the pill sits.
+    /// Resize pill <-> card from the top-right anchor, so
+    /// expanding grows left/down from where the pill sits and
+    /// collapsing shrinks back to the same corner — wherever
+    /// the user dragged it (v2.6.2). Always clamped fully into
+    /// a visible screen.
     private func setPanelExpanded(_ expanded: Bool) {
         panelExpanded = expanded
         makePanelIfNeeded()
         guard let panel, let panelView else { return }
         let size = expanded ? cardSize : pillSize
-        var frame = panel.frame
-        frame.origin.x = frame.maxX - size.width
-        frame.origin.y = frame.maxY - size.height
-        frame.size = size
-        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
-            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - size.width)
-            frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - size.height)
-        }
+        let anchor = panelAnchor
+            ?? NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
+        let frame = anchoredPanelFrame(
+            anchor: anchor, size: size,
+            visibleFrames: NSScreen.screens.map(\.visibleFrame))
         panel.setFrame(frame, display: true)
+        // Clamping may have moved the anchor (display change):
+        // keep the stored anchor in step with what's on screen.
+        panelAnchor = NSPoint(x: frame.maxX, y: frame.maxY)
         panelView.frame = NSRect(origin: .zero, size: size)
         pillButton?.isHidden = expanded
         for view in [titleLabel, timeLabel, statusLabel, endLabel, progressTrack] as [NSView?] {
@@ -1529,11 +1738,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         applyPanelForm()
     }
     @objc func mouseEntered(with event: NSEvent) {
+        guard dragStartMouse == nil else { return }
         formState.mouseEntered(hasSession: hasSession)
         if hasSession { applyPanelForm() }
     }
     @objc func mouseExited(with event: NSEvent) {
+        // No collapsing a hover preview mid-drag (the panel is
+        // clamped at an edge while the mouse runs past it);
+        // panelDragEnded settles the hover state on drop.
+        guard dragStartMouse == nil else { return }
         formState.mouseExited()
+        applyPanelForm()
+    }
+
+    // MARK: Dragging + right-click form switching (v2.6.2)
+
+    /// Point a grabbable surface's drag callbacks at the panel.
+    private func wirePanelDrag(_ view: PanelDragButton) {
+        view.onDragBegan = { [weak self] start in self?.panelDragBegan(at: start) }
+        view.onDragMoved = { [weak self] location in self?.panelDragMoved(to: location) }
+        view.onDragEnded = { [weak self] in self?.panelDragEnded() }
+    }
+    private func wirePanelDrag(_ view: PanelContentView) {
+        view.onDragBegan = { [weak self] start in self?.panelDragBegan(at: start) }
+        view.onDragMoved = { [weak self] location in self?.panelDragMoved(to: location) }
+        view.onDragEnded = { [weak self] in self?.panelDragEnded() }
+    }
+
+    private func panelDragBegan(at start: NSPoint) {
+        guard let panel else { return }
+        dragStartMouse = start
+        dragStartAnchor = NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
+    }
+
+    /// Follow the mouse, clamped live into a visible screen so
+    /// the pill/card can be dropped against any edge but never
+    /// lost off-screen. The panel stays non-activating
+    /// throughout — dragging never steals focus.
+    private func panelDragMoved(to location: NSPoint) {
+        guard let panel, let dragStartMouse, let dragStartAnchor else { return }
+        let anchor = NSPoint(x: dragStartAnchor.x + location.x - dragStartMouse.x,
+                             y: dragStartAnchor.y + location.y - dragStartMouse.y)
+        let frame = anchoredPanelFrame(
+            anchor: anchor, size: panel.frame.size,
+            visibleFrames: NSScreen.screens.map(\.visibleFrame))
+        panel.setFrameOrigin(frame.origin)
+        panelAnchor = NSPoint(x: frame.maxX, y: frame.maxY)
+    }
+
+    /// Drop: the position sticks — across form switches,
+    /// sessions and relaunches.
+    private func panelDragEnded() {
+        dragStartMouse = nil
+        dragStartAnchor = nil
+        persistPanelAnchor()
+        // Dropped with the cursor outside the panel (clamped at
+        // an edge): settle hover now, since no mouse-exit is
+        // coming for a preview the mouse already left.
+        if let panel, !panel.frame.contains(NSEvent.mouseLocation) {
+            formState.mouseExited()
+            applyPanelForm()
+        }
+    }
+
+    private func persistPanelAnchor() {
+        guard let panelAnchor else { return }
+        UserDefaults.standard.set(Double(panelAnchor.x),
+                                  forKey: panelAnchorXDefaultsKey)
+        UserDefaults.standard.set(Double(panelAnchor.y),
+                                  forKey: panelAnchorYDefaultsKey)
+    }
+
+    /// Display plugged/unplugged/resized: pull a visible panel
+    /// back fully on screen.
+    @objc private func screenParametersChanged() {
+        if panel?.isVisible == true {
+            setPanelExpanded(formState.isExpanded)
+            persistPanelAnchor()
+        }
+    }
+
+    /// Rebuild the right-click menu on open: Pill / Mini Timer
+    /// with a checkmark on the form on screen, plus Hide. Pill
+    /// is disabled during the Break nudge, which pins the card.
+    private func rebuildPanelContextMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let checked = contextMenuCheckedForm(isExpanded: formState.isExpanded)
+        for form in MiniTimerForm.allCases {
+            let item = NSMenuItem(
+                title: form == .pill ? "Pill" : "Mini Timer",
+                action: #selector(contextFormClicked(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = form.rawValue
+            item.state = form == checked ? .on : .off
+            item.isEnabled = !(form == .pill && breakNudging)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let hide = NSMenuItem(title: breakNudging ? "I'm Back" : "Hide",
+                              action: #selector(hidePanel),
+                              keyEquivalent: "")
+        hide.target = self
+        menu.addItem(hide)
+    }
+
+    @objc private func contextFormClicked(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let form = MiniTimerForm(rawValue: raw) else { return }
+        formState.contextMenuPicked(form)
         applyPanelForm()
     }
 
@@ -2233,7 +2546,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        refreshAppMenuState()
+        if menu === panelContextMenu {
+            rebuildPanelContextMenu(menu)
+        } else {
+            refreshAppMenuState()
+        }
     }
 
     /// Menu validation for our own items (both menus share the
@@ -2252,6 +2569,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             return state.add15Enabled
         case #selector(showPanelClicked)?, #selector(togglePanelFromAppMenu)?:
             return hasSession
+        case #selector(contextFormClicked(_:))?:
+            // Pill is unavailable while the Break nudge pins the card.
+            return !((menuItem.representedObject as? String)
+                        == MiniTimerForm.pill.rawValue && breakNudging)
         default:
             return true
         }
