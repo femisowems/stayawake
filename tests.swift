@@ -1,4 +1,4 @@
-// StayAwake logic tests (v2.6.0).
+// StayAwake logic tests (v2.6.1).
 //
 // Built only by run-tests.sh, which CI runs before the app
 // build: bash run-tests.sh (it strips the app entry from
@@ -239,6 +239,122 @@ struct StayAwakeTests {
               StayAwakeMode.allCases.allSatisfy { mode in
                   mode.durations.allSatisfy { !modeDurationTitle($0).isEmpty }
               })
+
+        // Mini-timer form switching (v2.6.1): Settings default,
+        // click-to-pin, hover preview, nudge override, hide/show.
+        checkEqual("form: stored pill", miniTimerForm(fromStored: "pill"), .pill)
+        checkEqual("form: stored full", miniTimerForm(fromStored: "full"), .full)
+        checkEqual("form: missing stored value is pill",
+                   miniTimerForm(fromStored: nil), .pill)
+        checkEqual("form: unknown stored value is pill",
+                   miniTimerForm(fromStored: "orb"), .pill)
+        checkEqual("form: defaults key", miniTimerFormDefaultsKey, "miniTimerForm")
+        checkEqual("form: titles", MiniTimerForm.allCases.map(\.title),
+                   ["Pill", "Full timer"])
+        checkEqual("form: raw values round-trip",
+                   MiniTimerForm.allCases.map { miniTimerForm(fromStored: $0.rawValue) },
+                   MiniTimerForm.allCases)
+
+        // Pill default: starts as pill, hover previews, exit
+        // collapses, click pins, chevron collapses back.
+        var pillForm = MiniTimerFormState()
+        checkEqual("form: default is pill", pillForm.defaultForm, .pill)
+        check("form: pill default starts collapsed", !pillForm.isExpanded)
+        pillForm.sessionStarted()
+        check("form: session starts as pill", !pillForm.isExpanded)
+        pillForm.mouseEntered(hasSession: true)
+        check("form: hover previews card", pillForm.isExpanded)
+        pillForm.mouseExited()
+        check("form: mouse-exit collapses preview", !pillForm.isExpanded)
+        pillForm.mouseEntered(hasSession: false)
+        check("form: no hover preview without session", !pillForm.isExpanded)
+        pillForm.pillClicked()
+        check("form: click switches to full timer", pillForm.isExpanded)
+        check("form: click pins open", pillForm.pinnedExpanded)
+        pillForm.mouseExited()
+        check("form: pinned card survives mouse-exit", pillForm.isExpanded)
+        pillForm.mouseEntered(hasSession: true)
+        pillForm.collapseClicked()
+        check("form: chevron collapses to pill", !pillForm.isExpanded)
+        check("form: collapse unpins", !pillForm.pinnedExpanded)
+        pillForm.mouseEntered(hasSession: true)
+        check("form: hover suppressed right after collapse", !pillForm.isExpanded)
+        pillForm.mouseExited()
+        pillForm.mouseEntered(hasSession: true)
+        check("form: hover preview returns after exit + enter", pillForm.isExpanded)
+        pillForm.mouseExited()
+
+        // Hide/Show retain whichever form was current.
+        pillForm.pillClicked()
+        pillForm.panelHidden()
+        check("form: hide retains pinned card", pillForm.isExpanded)
+        pillForm.panelShown()
+        check("form: show restores pinned card", pillForm.isExpanded)
+        pillForm.collapseClicked()
+        pillForm.panelHidden()
+        pillForm.panelShown()
+        check("form: show restores pill", !pillForm.isExpanded)
+
+        // Full-timer default: sessions start expanded; collapsing
+        // holds for the session; next session starts full again.
+        var fullForm = MiniTimerFormState(defaultForm: .full)
+        check("form: full default starts expanded", fullForm.isExpanded)
+        fullForm.sessionStarted()
+        check("form: session starts as full timer", fullForm.isExpanded)
+        fullForm.mouseExited()
+        check("form: full default survives mouse-exit", fullForm.isExpanded)
+        fullForm.collapseClicked()
+        check("form: full default can collapse to pill", !fullForm.isExpanded)
+        fullForm.sessionEnded()
+        check("form: next session returns to full default", fullForm.isExpanded)
+
+        // Settings change applies to the current form at once.
+        var switched = MiniTimerFormState()
+        switched.sessionStarted()
+        switched.settingsDefaultChanged(to: .full)
+        check("form: settings Full expands live", switched.isExpanded)
+        checkEqual("form: settings default recorded", switched.defaultForm, .full)
+        switched.settingsDefaultChanged(to: .pill)
+        check("form: settings Pill collapses live", !switched.isExpanded)
+        switched.mouseEntered(hasSession: true)
+        check("form: settings collapse suppresses hover", !switched.isExpanded)
+        switched.mouseExited()
+        switched.mouseEntered(hasSession: true)
+        check("form: hover works after settings collapse + exit",
+              switched.isExpanded)
+        switched.mouseExited()
+        switched.sessionStarted()
+        check("form: new session uses new pill default", !switched.isExpanded)
+
+        // Break nudge pins the card over either form and hands
+        // the previous form back when answered.
+        var nudgePill = MiniTimerFormState()
+        nudgePill.sessionStarted()
+        nudgePill.nudgeStarted()
+        check("form: nudge pins card over pill", nudgePill.isExpanded)
+        nudgePill.mouseExited()
+        check("form: nudge card survives mouse-exit", nudgePill.isExpanded)
+        nudgePill.nudgeResolved()
+        check("form: +5 returns to pill", !nudgePill.isExpanded)
+        nudgePill.mouseEntered(hasSession: true)
+        check("form: hover suppressed right after +5", !nudgePill.isExpanded)
+        nudgePill.mouseExited()
+        nudgePill.mouseEntered(hasSession: true)
+        check("form: hover preview after +5 exit + enter", nudgePill.isExpanded)
+        var nudgePinned = MiniTimerFormState()
+        nudgePinned.sessionStarted()
+        nudgePinned.pillClicked()
+        nudgePinned.nudgeStarted()
+        nudgePinned.nudgeResolved()
+        check("form: +5 returns to pinned card", nudgePinned.isExpanded)
+        var nudgeFull = MiniTimerFormState(defaultForm: .full)
+        nudgeFull.sessionStarted()
+        nudgeFull.collapseClicked()
+        nudgeFull.nudgeStarted()
+        check("form: nudge pins card over collapsed full default",
+              nudgeFull.isExpanded)
+        nudgeFull.nudgeResolved()
+        check("form: +5 returns to collapsed pill", !nudgeFull.isExpanded)
 
         print("—")
         if failedChecks == 0 {

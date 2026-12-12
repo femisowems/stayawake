@@ -10,7 +10,10 @@
 //   - Preset durations 15m / 30m / 1h / 2h / 4h / 8h, custom minutes, indefinite
 //   - IOKit power assertions keep the Mac (and optionally the display) awake
 //   - Floating mini timer: a capsule pill (mode + countdown) in a
-//     corner that expands on hover/click to the rounded card —
+//     corner; hover previews the rounded card, clicking the pill
+//     switches to the full mini timer and it stays (the card's
+//     chevron switches back), and Settings picks which form a
+//     session starts in (v2.6.1) —
 //     level .floating, joins all Spaces, visible over other apps
 //     and in full screen, draggable, with countdown/elapsed,
 //     progress bar, end time, +15 min and Stop
@@ -252,6 +255,122 @@ func modeDurationTitle(_ minutes: Int) -> String {
     return "\(minutes) minutes"
 }
 
+/// The two mini-timer forms (v2.6.1): the capsule pill and the
+/// full rounded card. Settings picks which form a session starts
+/// in; clicking the pill switches to the full timer and it stays,
+/// the card's chevron switches back to the pill.
+enum MiniTimerForm: String, CaseIterable, Equatable {
+    case pill
+    case full
+
+    var title: String {
+        switch self {
+        case .pill: return "Pill"
+        case .full: return "Full timer"
+        }
+    }
+}
+
+/// UserDefaults key for the Settings mini-timer form choice.
+let miniTimerFormDefaultsKey = "miniTimerForm"
+
+/// Stored form choice -> form. Anything missing or unrecognised
+/// (including every pre-2.6.1 install) means Pill, so existing
+/// behaviour is unchanged until the user chooses otherwise.
+func miniTimerForm(fromStored value: String?) -> MiniTimerForm {
+    value.flatMap { MiniTimerForm(rawValue: $0) } ?? .pill
+}
+
+/// Mini-timer form state machine. The card shows when any of
+/// these holds: the Break nudge is up (it always pins the card),
+/// the user pinned it open (clicked the pill, or the Settings
+/// default is Full timer), or the mouse is hovering the pill as
+/// a preview. Collapsing via the card's chevron suppresses the
+/// hover preview until the mouse leaves and re-enters, so the
+/// click that collapses doesn't instantly re-expand under the
+/// cursor. Hide/Show leave the form untouched.
+struct MiniTimerFormState: Equatable {
+    private(set) var defaultForm: MiniTimerForm
+    private(set) var pinnedExpanded: Bool
+    private(set) var hovering = false
+    private(set) var hoverSuppressed = false
+    private(set) var nudging = false
+
+    init(defaultForm: MiniTimerForm = .pill) {
+        self.defaultForm = defaultForm
+        pinnedExpanded = defaultForm == .full
+    }
+
+    var isExpanded: Bool { nudging || pinnedExpanded || hovering }
+
+    /// A new session starts in the Settings default form.
+    mutating func sessionStarted() {
+        pinnedExpanded = defaultForm == .full
+        hovering = false
+        hoverSuppressed = false
+        nudging = false
+    }
+
+    /// Session over: back to the default form for next time.
+    mutating func sessionEnded() { sessionStarted() }
+
+    /// Clicking the pill switches to the full mini timer, pinned:
+    /// mouse-exit no longer collapses it.
+    mutating func pillClicked() {
+        pinnedExpanded = true
+        hoverSuppressed = false
+    }
+
+    /// The card's chevron switches back to the pill. The hover
+    /// preview stays suppressed until the mouse leaves, so the
+    /// collapsing click doesn't re-expand it under the cursor.
+    mutating func collapseClicked() {
+        pinnedExpanded = false
+        hovering = false
+        hoverSuppressed = true
+    }
+
+    /// Hover preview: only while a session runs and the preview
+    /// isn't suppressed by a just-clicked collapse.
+    mutating func mouseEntered(hasSession: Bool) {
+        if hasSession && !hoverSuppressed { hovering = true }
+    }
+
+    mutating func mouseExited() {
+        hovering = false
+        hoverSuppressed = false
+    }
+
+    /// The Break nudge always pins the card open, whatever the
+    /// current form, until it is answered.
+    mutating func nudgeStarted() { nudging = true }
+
+    /// Nudge answered (+5 min): back to the toggled/default form.
+    /// Hover is suppressed so a Pill-default card collapses at
+    /// once even though the mouse is still over it.
+    mutating func nudgeResolved() {
+        nudging = false
+        hovering = false
+        hoverSuppressed = true
+    }
+
+    /// Settings default changed: it becomes the current form too
+    /// (applied live when the panel is visible), with the same
+    /// hover suppression when collapsing to the pill.
+    mutating func settingsDefaultChanged(to form: MiniTimerForm) {
+        defaultForm = form
+        pinnedExpanded = form == .full
+        if form == .pill {
+            hovering = false
+            hoverSuppressed = true
+        }
+    }
+
+    /// Hide/Show retain the current form exactly as it was.
+    mutating func panelHidden() {}
+    mutating func panelShown() {}
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation {
     // MARK: State
     private var statusItem: NSStatusItem!
@@ -480,7 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.1"
     }
 
     func checkForUpdate(manual: Bool = false) {
@@ -753,6 +872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var genLeftClickBox: NSButton?
     private var genShowPanelBox: NSButton?
     private var genIdleScreenBox: NSButton?
+    private var miniTimerFormPopup: NSPopUpButton?
     private var modeDefaultPopups: [NSPopUpButton] = []
     private var advCaptionLabel: NSTextField?
     private var advDurationPopup: NSPopUpButton?
@@ -788,11 +908,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var progressTrack: NSView?
     private var progressFill: NSView?
     private var panelButtons: [NSButton] = []
-    /// Capsule-pill state (v2.6): collapsed shows mode + countdown;
-    /// hover/click expands to the rounded card. The Break nudge
-    /// pins the card open until answered.
+    /// Capsule-pill state (v2.6): collapsed shows mode + countdown.
+    /// Form switching (v2.6.1): hover previews the card, clicking
+    /// the pill pins the full mini timer open, the card's chevron
+    /// collapses back to the pill, and the Settings default picks
+    /// the starting form. The Break nudge pins the card open
+    /// until answered. See MiniTimerFormState.
     private var pillButton: NSButton?
+    private var collapseButton: NSButton?
     private var panelExpanded = false
+    private var formState = MiniTimerFormState()
+    /// Settings mini-timer form default (v2.6.1), persisted like
+    /// the other settings; changing it applies live to a visible
+    /// panel. Defaults to Pill — pre-2.6.1 behaviour.
+    private var miniTimerForm = MiniTimerForm.pill {
+        didSet {
+            guard oldValue != miniTimerForm else { return }
+            UserDefaults.standard.set(miniTimerForm.rawValue,
+                                      forKey: miniTimerFormDefaultsKey)
+            formState.settingsDefaultChanged(to: miniTimerForm)
+            if panel?.isVisible == true { applyPanelForm() }
+        }
+    }
     private var pillText = "☕ StayAwake"
     private let pillSize = NSSize(width: 232, height: 44)
     private let cardSize = NSSize(width: 320, height: 188)
@@ -850,6 +987,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
            let mode = StayAwakeMode(rawValue: savedMode) {
             lastMode = mode
         }
+        // Mini-timer form default (v2.6.1): missing/unrecognised
+        // stored values mean Pill (see miniTimerForm(fromStored:)).
+        miniTimerForm = miniTimerForm(
+            fromStored: defaults.string(forKey: miniTimerFormDefaultsKey))
         hasBattery = batteryInfo().0 != nil
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // The application menu bar exists from launch; it only
@@ -1019,8 +1160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             totalSeconds = 0
             deadline = nil
         }
+        // Every session starts in the Settings default form.
+        formState.sessionStarted()
         // Idle is quiet (menu-bar countdown only); Serious and
-        // Break show the pill. No-mode sessions keep the old
+        // Break show the mini timer. No-mode sessions keep the old
         // show-on-start setting.
         let show = mode.map { $0.showsPanelOnStart && showPanelOnStart } ?? showPanelOnStart
         if show { showPanel() } else { panel?.orderOut(nil) }
@@ -1049,7 +1192,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         currentSessionMinutes = 0
         breakNudging = false
         breakGraceDeadline = nil
-        panelExpanded = false
+        formState.sessionEnded()
+        panelExpanded = formState.isExpanded
         panel?.orderOut(nil)
         if chime { NSSound(named: NSSound.Name("Glass"))?.play() }
         buildMenu()
@@ -1087,7 +1231,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                         breakNudging = true
                         breakGraceDeadline = deadline.addingTimeInterval(TimeInterval(breakGraceSeconds))
                         if chimeOnEnd { NSSound(named: NSSound.Name("Glass"))?.play() }
-                        showPanel(expanded: true)
+                        formState.nudgeStarted()
+                        showPanel()
                         buildMenu()
                         updateUI()
                     }
@@ -1229,8 +1374,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         _ = button("+15 min", x: 168, action: #selector(add15Clicked))
         _ = button("Stop", x: 240, action: #selector(stopClicked))
 
+        // Collapse-to-pill chevron in the card header (v2.6.1):
+        // the way back from a pinned full mini timer to the pill.
+        // Hidden during the Break nudge, which pins the card.
+        let collapse = NSButton(title: "⌄", target: self,
+                                action: #selector(collapseClicked))
+        collapse.frame = NSRect(x: 276, y: 152, width: 28, height: 24)
+        collapse.bezelStyle = .rounded
+        collapse.toolTip = "Collapse to pill"
+        collapse.setAccessibilityLabel("Collapse to pill")
+        effect.addSubview(collapse)
+        collapseButton = collapse
+
         // The collapsed capsule pill is one big borderless button:
-        // mode + countdown, click (or hover) expands to the card.
+        // mode + countdown; hover previews the card, click switches
+        // to the full mini timer and it stays.
         let pill = NSButton(title: pillText, target: self, action: #selector(pillClicked))
         pill.frame = effect.bounds
         pill.autoresizingMask = [.width, .height]
@@ -1238,8 +1396,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         pill.bezelStyle = .rounded
         effect.addSubview(pill)
         pillButton = pill
-        // Hover expands, leaving collapses (except while the
-        // Break nudge is pinned open).
+        // Hover previews the card and leaving collapses the
+        // preview — unless the card is pinned open (pill clicked,
+        // Full-timer default, or the Break nudge).
         effect.addTrackingArea(NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -1252,7 +1411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             p.setFrameOrigin(NSPoint(x: visible.maxX - 336, y: visible.maxY - 204))
         }
         panel = p
-        setPanelExpanded(false)
+        setPanelExpanded(formState.isExpanded)
     }
 
     /// Repaint the whole panel from the current theme.
@@ -1277,6 +1436,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                 attributes: [.foregroundColor: theme.buttonText,
                              .font: NSFont.systemFont(ofSize: 13)])
             button.contentTintColor = theme.buttonText
+        }
+        if let collapse = collapseButton {
+            collapse.bezelColor = theme.buttonBackground
+            collapse.attributedTitle = NSAttributedString(
+                string: "⌄",
+                attributes: [.foregroundColor: theme.buttonText,
+                             .font: NSFont.systemFont(ofSize: 14, weight: .semibold)])
+            collapse.contentTintColor = theme.buttonText
         }
         panelView?.layer?.cornerRadius = panelExpanded ? 14 : pillSize.height / 2
         paintPill()
@@ -1335,16 +1502,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             view?.isHidden = !expanded
         }
         for button in panelButtons { button.isHidden = !expanded }
+        // No collapsing out of the Break nudge — it pins the card
+        // until answered.
+        collapseButton?.isHidden = !expanded || breakNudging
         refreshPanelButtons()
         applyTheme()
     }
 
-    @objc private func pillClicked() { setPanelExpanded(true) }
+    /// Render the panel in whatever form the state machine says.
+    /// No-ops before the panel exists, so Settings changes and
+    /// hover events never create it just to resize it.
+    private func applyPanelForm() {
+        guard panel != nil else { return }
+        setPanelExpanded(formState.isExpanded)
+    }
+
+    /// Clicking the pill switches to the full mini timer, pinned
+    /// open until the card's chevron collapses it back.
+    @objc private func pillClicked() {
+        formState.pillClicked()
+        applyPanelForm()
+    }
+    @objc private func collapseClicked() {
+        guard !breakNudging else { return }
+        formState.collapseClicked()
+        applyPanelForm()
+    }
     @objc func mouseEntered(with event: NSEvent) {
-        if hasSession && !panelExpanded { setPanelExpanded(true) }
+        formState.mouseEntered(hasSession: hasSession)
+        if hasSession { applyPanelForm() }
     }
     @objc func mouseExited(with event: NSEvent) {
-        if panelExpanded && !breakNudging { setPanelExpanded(false) }
+        formState.mouseExited()
+        applyPanelForm()
     }
 
     private func setProgress(_ fraction: Double) {
@@ -1353,9 +1543,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         fill.frame = NSRect(x: 0, y: 0, width: track.frame.width * CGFloat(clamped), height: 10)
     }
 
-    private func showPanel(expanded: Bool = false) {
+    /// Show the panel in its current form (Settings default,
+    /// toggled, or nudge-pinned) — Show never forces a form.
+    private func showPanel() {
         makePanelIfNeeded()
-        setPanelExpanded(expanded || breakNudging)
+        formState.panelShown()
+        setPanelExpanded(formState.isExpanded)
         panel?.orderFrontRegardless()
         updateUI()
     }
@@ -1363,7 +1556,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     /// Hide — or, during the Break nudge, "I'm back": the break
     /// session ends and normal activity keeps the Mac awake.
     @objc private func hidePanel() {
-        if breakNudging { deactivate() } else { panel?.orderOut(nil) }
+        if breakNudging {
+            deactivate()
+        } else {
+            formState.panelHidden()
+            panel?.orderOut(nil)
+        }
     }
     /// +15 min — or, during the Break nudge, +5 more minutes of break.
     @objc private func add15Clicked() {
@@ -1373,7 +1571,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             startedAt = Date()
             totalSeconds = 5 * 60
             deadline = Date().addingTimeInterval(TimeInterval(totalSeconds))
-            setPanelExpanded(false)
+            formState.nudgeResolved()
+            applyPanelForm()
             buildMenu()
             updateUI()
         } else {
@@ -1806,7 +2005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         updateUI()
     }
 
-    @objc private func showPanelClicked() { showPanel(expanded: true) }
+    @objc private func showPanelClicked() { showPanel() }
 
     @objc private func toggleDisplaySleep() {
         allowDisplaySleep.toggle()
@@ -2135,7 +2334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         if panel?.isVisible == true {
             hidePanel()
         } else {
-            showPanel(expanded: true)
+            showPanel()
         }
         refreshAppMenuState()
     }
@@ -2331,6 +2530,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
         // — General —
         let general = NSView()
+        // Mini-timer form default (v2.6.1): which form a session
+        // starts in; applies live to a visible panel.
+        let formLabel = NSTextField(labelWithString: "Mini timer form:")
+        formLabel.frame = NSRect(x: 24, y: 266, width: 150, height: 18)
+        general.addSubview(formLabel)
+        let formPopup = NSPopUpButton(frame: NSRect(x: 180, y: 262, width: 190, height: 26),
+                                      pullsDown: false)
+        for form in MiniTimerForm.allCases { formPopup.addItem(withTitle: form.title) }
+        formPopup.target = self
+        formPopup.action = #selector(miniTimerFormPopupChanged)
+        general.addSubview(formPopup)
+        miniTimerFormPopup = formPopup
         genLaunchLoginBox = checkbox("Launch at login", 232, #selector(toggleLaunchAtLogin))
         genActivateAtLaunchBox = checkbox("Activate at launch", 202, #selector(genActivateAtLaunchToggled(_:)))
         genLeftClickBox = checkbox("Activate on left-click", 172, #selector(genLeftClickToggled(_:)))
@@ -2538,6 +2749,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         genLeftClickBox?.state = activateOnLeftClick ? .on : .off
         genShowPanelBox?.state = showPanelOnStart ? .on : .off
         genIdleScreenBox?.state = idleKeepScreenAwake ? .on : .off
+        miniTimerFormPopup?.selectItem(
+            at: MiniTimerForm.allCases.firstIndex(of: miniTimerForm) ?? 0)
         for (index, modePopup) in modeDefaultPopups.enumerated() {
             let mode = StayAwakeMode.allCases[index]
             let idx = mode.durations.firstIndex(of: defaultMinutes(for: mode)) ?? 0
@@ -2582,6 +2795,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
     @objc private func genShowPanelToggled(_ sender: NSButton) {
         showPanelOnStart = sender.state == .on
+    }
+    @objc private func miniTimerFormPopupChanged() {
+        guard let popup = miniTimerFormPopup else { return }
+        let idx = popup.indexOfSelectedItem
+        guard MiniTimerForm.allCases.indices.contains(idx) else { return }
+        // didSet persists, updates the form state, and applies
+        // live to a visible panel.
+        miniTimerForm = MiniTimerForm.allCases[idx]
     }
     @objc private func genIdleScreenToggled(_ sender: NSButton) {
         idleKeepScreenAwake = sender.state == .on

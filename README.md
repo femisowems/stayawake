@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/femisowems/stayawake/actions/workflows/build.yml"><img src="https://github.com/femisowems/stayawake/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.6.0-0f766e" alt="Version v2.6.0"></a>
+  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.6.1-0f766e" alt="Version v2.6.1"></a>
   <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/github/downloads/femisowems/stayawake/total" alt="Downloads"></a>
   <a href="https://github.com/femisowems/stayawake/blob/main/LICENSE"><img src="https://img.shields.io/github/license/femisowems/stayawake" alt="License"></a>
 </p>
@@ -65,8 +65,12 @@ of the mini timer restyling as you pick.*
   (under *More durations (no mode)*), plus custom minutes per mode and
   indefinite sessions.
 - **Floating mini timer** — a capsule pill in the corner showing the mode
-  and live countdown, expanding on hover or click to the rounded card
-  (progress bar, end time, **+15 min**, **Stop**, and **Hide**). It is
+  and live countdown. Hovering previews the rounded card (progress bar,
+  end time, **+15 min**, **Stop**, and **Hide**); **clicking the pill
+  switches to the full mini timer and it stays**, and the card's chevron
+  (⌄, top-right) switches back to the pill. **Settings → General → Mini
+  timer form** picks which form a session starts in — *Pill* (the
+  default) or *Full timer* — and applies live. It is
   *truly* always on top: it floats above other windows, follows you
   across Spaces, shows over full-screen apps, and the card can be dragged
   anywhere. *Show mini timer* in the menu brings it back.
@@ -105,8 +109,9 @@ of the mini timer restyling as you pick.*
   near-invisible on light backgrounds, which is why Frosted Glass is
   near-opaque and never the default.
 - **A Settings window of its own** — **Settings…** (⌘,) opens a
-  five-tab window: *General* (launch at login, activate at launch,
-  activate on left-click, mini timer on start, Idle keep-monitor-awake),
+  five-tab window: *General* (mini timer form — Pill or Full timer,
+  launch at login, activate at launch, activate on left-click, mini
+  timer on start, Idle keep-monitor-awake),
   *Appearance* (the six themes as swatches with a **live preview** of the
   mini timer, plus a dimmed menu bar icon while off), *Shortcuts* (a
   recordable global hotkey, ⌃⌥⌘S by default), *Advanced* (default
@@ -262,7 +267,7 @@ Click the menu bar icon to open the menu:
 | **Serious / Idle / Break tiles** | Tap a duration pill (2h/4h/8h/∞ for Serious & Idle, 15m/30m/45m for Break) to start that mode for that long; tap the tile itself for the mode's default. The running/last mode is highlighted. |
 | **Custom minutes →** | Start any mode (or a no-mode session) for a duration you enter. |
 | **More durations (no mode) →** | The classic presets: 15m / 30m / 1h / 2h / 4h / 8h / indefinitely. |
-| **Show mini timer** | Bring the floating pill/card back if you hid it. |
+| **Show mini timer** | Bring the floating pill/card back if you hid it, in whichever form it was in. |
 | **Add 15 minutes** | Extend the running timed session. |
 | **Deactivate** | End the current session immediately. |
 | **Idle: keep monitor awake** | Toggle: Idle holds the monitor awake (default on) or lets the screen sleep. |
@@ -275,8 +280,11 @@ Click the menu bar icon to open the menu:
 | **Quit StayAwake** | Quit the app (also ends any session). |
 
 While a session runs, the menu bar shows ☕ plus the time remaining, and
-the mini-timer pill shows the mode and countdown in the corner — hover or
-click it to expand the card with the progress bar and exact end time. Use
+the mini-timer pill shows the mode and countdown in the corner — hover to
+preview the card with the progress bar and exact end time, or click the
+pill to switch to the full mini timer for good (the card's ⌄ chevron
+switches back; Settings → General → *Mini timer form* sets the starting
+form). Use
 **+15 min** on the card to extend a session without reopening the menu, or
 **Stop** to end it on the spot. Idle runs quietly with no pill; Break ends
 with the I'm back / +5 min / Let it sleep nudge.
