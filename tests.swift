@@ -422,6 +422,12 @@ struct StayAwakeTests {
                                             width: pill.width,
                                             height: pill.height),
                                      visibleFrames: [mainScreen, sideScreen]).origin,
+                   NSPoint(x: 3000, y: 900))
+        checkEqual("clamp: second-display edge pulls back there",
+                   clampedPanelFrame(NSRect(x: 3200, y: 1050,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: [mainScreen, sideScreen]).origin,
                    NSPoint(x: 1440 + 1920 - 232, y: 1080 - 44))
         checkEqual("clamp: stranded frame lands on nearest screen",
                    clampedPanelFrame(NSRect(x: 5000, y: 400,
