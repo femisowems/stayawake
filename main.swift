@@ -1,11 +1,18 @@
 // StayAwake for Mac — native version of the Library app.
 // Single-file AppKit app: menu bar item + floating always-on-top mini timer.
 //
-// Features (mirroring the Library version):
+// Features:
+//   - Three modes (v2.6): Serious (studying / getting work done),
+//     Idle (long downloads / jobs, monitor kept awake by default)
+//     and Break (stepping away, with an end-of-break nudge) —
+//     one-tap tiles with duration pills in the menu. Desktop-first:
+//     battery options hide on a Mac with no battery.
 //   - Preset durations 15m / 30m / 1h / 2h / 4h / 8h, custom minutes, indefinite
 //   - IOKit power assertions keep the Mac (and optionally the display) awake
-//   - Floating mini timer panel: level .floating, joins all Spaces, visible
-//     over other apps and in full screen, draggable, with countdown/elapsed,
+//   - Floating mini timer: a capsule pill (mode + countdown) in a
+//     corner that expands on hover/click to the rounded card —
+//     level .floating, joins all Spaces, visible over other apps
+//     and in full screen, draggable, with countdown/elapsed,
 //     progress bar, end time, +15 min and Stop
 //   - Low-battery guard: auto-stop at <= 20% while discharging (on by default)
 //   - Optional: deactivate when switching to battery; allow display to sleep
@@ -15,8 +22,9 @@
 //     scripts, Raycast, Alfred…)
 //   - Launch at login toggle (SMAppService, macOS 13+; older systems use
 //     System Settings → Login Items) and a version line in the menu
-//   - Four solid panel themes (Midnight Teal, Graphite, Daylight,
-//     Amber Dusk) in a Theme submenu, persisted in UserDefaults
+//   - Six panel themes (Midnight Teal default, Graphite, Daylight,
+//     Amber Dusk, Frosted Glass, High Contrast) in a Theme submenu,
+//     persisted in UserDefaults
 //   - End-of-session chime
 //   - Settings window (v2.4) with four tabs — General, Appearance,
 //     Shortcuts, Advanced — in StayAwake's own layout: theme swatches
@@ -78,6 +86,113 @@ func isNewerVersion(_ candidate: String, than current: String) -> Bool {
         if x != y { return x > y }
     }
     return false
+}
+
+/// The three session modes (v2.6). Each differs in behaviour, not
+/// just name: Serious holds system + display awake with the pill
+/// visible; Idle holds the system (and, by default, the monitor)
+/// awake quietly for long downloads/jobs; Break holds the Mac for
+/// a short window, then nudges — and lets it sleep if there's no
+/// response within the grace period.
+enum StayAwakeMode: String, CaseIterable {
+    case serious
+    case idle
+    case breakMode = "break"
+
+    var title: String {
+        switch self {
+        case .serious: return "Serious"
+        case .idle: return "Idle"
+        case .breakMode: return "Break"
+        }
+    }
+    var tagline: String {
+        switch self {
+        case .serious: return "Studying / getting work done"
+        case .idle: return "Long downloads & jobs"
+        case .breakMode: return "Stepping away from the desk"
+        }
+    }
+    var symbolName: String {
+        switch self {
+        case .serious: return "book.fill"
+        case .idle: return "arrow.down.circle.fill"
+        case .breakMode: return "pause.circle.fill"
+        }
+    }
+    /// Duration pills offered for the mode, in minutes; 0 = indefinite.
+    var durations: [Int] {
+        switch self {
+        case .serious, .idle: return [120, 240, 480, 0]
+        case .breakMode: return [15, 30, 45]
+        }
+    }
+    /// Factory default duration in minutes (user-adjustable in Settings).
+    var factoryDefaultMinutes: Int {
+        switch self {
+        case .serious: return 240
+        case .idle: return 480
+        case .breakMode: return 15
+        }
+    }
+    /// Whether the mini-timer pill shows when a session starts.
+    /// Idle is quiet: menu-bar countdown only.
+    var showsPanelOnStart: Bool { self != .idle }
+    /// Short pill label for a duration: "15m", "2h", "∞".
+    static func durationLabel(_ minutes: Int) -> String {
+        if minutes <= 0 { return "∞" }
+        if minutes % 60 == 0 { return "\(minutes / 60)h" }
+        return "\(minutes)m"
+    }
+}
+
+/// Whether the display may sleep during a session. Mode sessions
+/// decide for themselves: Serious and Break always hold the
+/// display; Idle follows the keep-monitor-awake toggle (on by
+/// default). No-mode sessions keep the legacy global toggle.
+func displaySleepAllowed(mode: StayAwakeMode?, allowDisplaySleep: Bool,
+                         idleKeepScreenAwake: Bool) -> Bool {
+    switch mode {
+    case .some(.serious), .some(.breakMode): return false
+    case .some(.idle): return !idleKeepScreenAwake
+    case .none: return allowDisplaySleep
+    }
+}
+
+/// Battery controls only make sense on a Mac with a battery;
+/// on a desktop they hide (menu) / sit dormant (Settings).
+func batteryControlsVisible(hasBattery: Bool) -> Bool { hasBattery }
+
+/// Break end-of-session phases: still running, nudging (waiting
+/// for I'm back / +5 / Let it sleep), or grace expired — at
+/// which point the session ends and the Mac may sleep.
+enum BreakPhase { case running, nudging, expired }
+let breakGraceSeconds = 120
+func breakPhase(secondsPastDeadline: Int, graceSeconds: Int = breakGraceSeconds) -> BreakPhase {
+    if secondsPastDeadline < 0 { return .running }
+    if secondsPastDeadline < graceSeconds { return .nudging }
+    return .expired
+}
+
+/// Resolve a requested duration for a mode: an explicit positive
+/// value wins; indefinite (0) is honoured for Serious/Idle but a
+/// Break always has a real length, so it falls back to the mode
+/// default — as does a missing value.
+func resolvedMinutes(mode: StayAwakeMode, requested: Int?, modeDefault: Int) -> Int {
+    guard let requested else { return modeDefault }
+    if requested > 0 { return requested }
+    return mode == .breakMode ? modeDefault : 0
+}
+
+/// Parse a stayawake:// URL into (action, mode, minutes).
+/// Backward compatible: stayawake://activate?minutes=30 still
+/// works with no mode; mode=serious|idle|break is the v2.6 form.
+func parseStayAwakeURL(_ url: URL) -> (action: String, mode: StayAwakeMode?, minutes: Int?) {
+    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    let mode = items.first(where: { $0.name == "mode" })?.value
+        .flatMap { StayAwakeMode(rawValue: $0.lowercased()) }
+    let minutes = items.first(where: { $0.name == "minutes" })?.value.flatMap { Int($0) }
+    return (url.host ?? "", mode, minutes)
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate {
@@ -153,6 +268,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var hotkeyModifiers = 6400 {
         didSet { UserDefaults.standard.set(hotkeyModifiers, forKey: "hotkeyModifiers") }
     }
+    // Mode settings (v2.6). Idle keeps the monitor awake by
+    // default — on a desktop there's no battery to save, and
+    // watching a download land is the point. Per-mode defaults
+    // are what the tile tap (and a mode URL with no minutes) use.
+    private var idleKeepScreenAwake = true {
+        didSet { UserDefaults.standard.set(idleKeepScreenAwake, forKey: "idleKeepScreenAwake") }
+    }
+    private var seriousDefaultMinutes = StayAwakeMode.serious.factoryDefaultMinutes {
+        didSet { UserDefaults.standard.set(seriousDefaultMinutes, forKey: "seriousDefaultMinutes") }
+    }
+    private var idleDefaultMinutes = StayAwakeMode.idle.factoryDefaultMinutes {
+        didSet { UserDefaults.standard.set(idleDefaultMinutes, forKey: "idleDefaultMinutes") }
+    }
+    private var breakDefaultMinutes = StayAwakeMode.breakMode.factoryDefaultMinutes {
+        didSet { UserDefaults.standard.set(breakDefaultMinutes, forKey: "breakDefaultMinutes") }
+    }
+    /// The mode of the running session; nil for a legacy no-mode
+    /// session (hotkey / left-click / plain preset).
+    private var currentMode: StayAwakeMode?
+    /// Last mode started — its tile stays highlighted while off.
+    private var lastMode: StayAwakeMode = .serious {
+        didSet { UserDefaults.standard.set(lastMode.rawValue, forKey: "lastMode") }
+    }
+    /// Break nudge state: deadline passed, waiting out the grace
+    /// period for I'm back / +5 min / Let it sleep.
+    private var breakNudging = false
+    private var breakGraceDeadline: Date?
+    /// Whether this Mac has a battery (false on a desktop).
+    /// Refreshed whenever the menu is built.
+    private var hasBattery = false
+
+    func defaultMinutes(for mode: StayAwakeMode) -> Int {
+        switch mode {
+        case .serious: return seriousDefaultMinutes
+        case .idle: return idleDefaultMinutes
+        case .breakMode: return breakDefaultMinutes
+        }
+    }
 
     // MARK: Panel themes
     // The mini timer used to be a translucent HUD with white text, which
@@ -207,6 +360,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                    track: rgb(1, 1, 1, 0.15),
                    buttonBackground: rgb(1, 1, 1, 0.20),
                    buttonText: rgb(1.0, 0.96, 0.91)),
+        // Frosted Glass is an extra, never the default: the old
+        // translucent HUD washed out on light backgrounds, so this
+        // stays near-opaque with dark text to remain readable.
+        PanelTheme(name: "Frosted Glass",
+                   background: rgb(0.93, 0.96, 0.97, 0.94),
+                   primaryText: rgb(0.07, 0.14, 0.16),
+                   secondaryText: rgb(0.07, 0.14, 0.16, 0.62),
+                   accent: rgb(0.02, 0.47, 0.45),   // deep teal
+                   track: rgb(0, 0, 0, 0.12),
+                   buttonBackground: rgb(1, 1, 1, 0.65),
+                   buttonText: rgb(0.07, 0.14, 0.16)),
+        PanelTheme(name: "High Contrast",
+                   background: .black,
+                   primaryText: .white,
+                   secondaryText: rgb(1, 1, 1, 0.85),
+                   accent: rgb(1.0, 0.85, 0.0),     // yellow
+                   track: rgb(1, 1, 1, 0.35),
+                   buttonBackground: .white,
+                   buttonText: .black),
     ]
 
     private var themeName = "Midnight Teal" {
@@ -248,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.0"
     }
 
     func checkForUpdate(manual: Bool = false) {
@@ -503,6 +675,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var genActivateAtLaunchBox: NSButton?
     private var genLeftClickBox: NSButton?
     private var genShowPanelBox: NSButton?
+    private var genIdleScreenBox: NSButton?
+    private var modeDefaultPopups: [NSPopUpButton] = []
+    private var advCaptionLabel: NSTextField?
     private var advDurationPopup: NSPopUpButton?
     private var advDisplaySleepBox: NSButton?
     private var advPauseLockBox: NSButton?
@@ -536,6 +711,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var progressTrack: NSView?
     private var progressFill: NSView?
     private var panelButtons: [NSButton] = []
+    /// Capsule-pill state (v2.6): collapsed shows mode + countdown;
+    /// hover/click expands to the rounded card. The Break nudge
+    /// pins the card open until answered.
+    private var pillButton: NSButton?
+    private var panelExpanded = false
+    private var pillText = "☕ StayAwake"
+    private let pillSize = NSSize(width: 232, height: 44)
+    private let cardSize = NSSize(width: 320, height: 188)
 
     // MARK: Lifecycle
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -572,6 +755,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         if defaults.object(forKey: "hotkeyModifiers") != nil {
             hotkeyModifiers = defaults.integer(forKey: "hotkeyModifiers")
         }
+        // Mode settings (v2.6): Idle keep-monitor-awake defaults
+        // on; per-mode defaults only override when stored.
+        if defaults.object(forKey: "idleKeepScreenAwake") != nil {
+            idleKeepScreenAwake = defaults.bool(forKey: "idleKeepScreenAwake")
+        }
+        if defaults.object(forKey: "seriousDefaultMinutes") != nil {
+            seriousDefaultMinutes = defaults.integer(forKey: "seriousDefaultMinutes")
+        }
+        if defaults.object(forKey: "idleDefaultMinutes") != nil {
+            idleDefaultMinutes = defaults.integer(forKey: "idleDefaultMinutes")
+        }
+        if defaults.object(forKey: "breakDefaultMinutes") != nil {
+            breakDefaultMinutes = defaults.integer(forKey: "breakDefaultMinutes")
+        }
+        if let savedMode = defaults.string(forKey: "lastMode"),
+           let mode = StayAwakeMode(rawValue: savedMode) {
+            lastMode = mode
+        }
+        hasBattery = batteryInfo().0 != nil
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         buildMenu()
         // Clicks are handled manually so "Activate on left-click" can
@@ -603,7 +805,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         }
     }
 
-    // MARK: URL scheme — stayawake://activate?minutes=30 / deactivate / toggle
+    // MARK: URL scheme — stayawake://activate?mode=serious&minutes=240,
+    // stayawake://activate?minutes=30 (legacy, no mode), /deactivate, /toggle
     // Registered in Info.plist by build.sh. Lets Shortcuts (via "Open
     // URLs"), shell scripts, Raycast, Alfred etc. drive the app.
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -612,16 +815,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
     private func handleURL(_ url: URL) {
         guard url.scheme == "stayawake" else { return }
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let minutes = components?.queryItems?
-            .first(where: { $0.name == "minutes" })?.value.flatMap { Int($0) }
-        switch url.host {
+        let parsed = parseStayAwakeURL(url)
+        switch parsed.action {
         case "activate":
-            activate(minutes: minutes ?? 0) // no minutes = indefinite
+            if let mode = parsed.mode {
+                activate(mode: mode, minutes: parsed.minutes)
+            } else {
+                activate(minutes: parsed.minutes ?? 0) // no minutes = indefinite
+            }
         case "deactivate", "stop":
             deactivate()
         case "toggle":
-            if isActive { deactivate() } else { activate(minutes: minutes ?? 0) }
+            if hasSession {
+                deactivate()
+            } else if let mode = parsed.mode {
+                activate(mode: mode, minutes: parsed.minutes)
+            } else {
+                activate(minutes: parsed.minutes ?? 0)
+            }
         default:
             break // stayawake:// on its own just launches the app
         }
@@ -645,7 +856,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             NSLog("StayAwake: system-sleep assertion failed (IOPM error \(systemResult))")
             return false
         }
-        if !allowDisplaySleep {
+        let displayMaySleep = displaySleepAllowed(
+            mode: currentMode, allowDisplaySleep: allowDisplaySleep,
+            idleKeepScreenAwake: idleKeepScreenAwake)
+        if !displayMaySleep {
             let displayResult = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
@@ -702,7 +916,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         lastRenderedSecond = nil
     }
 
-    func activate(minutes: Int) {
+    func activate(minutes: Int, mode: StayAwakeMode? = nil) {
+        currentMode = mode
+        if let mode { lastMode = mode }
+        breakNudging = false
+        breakGraceDeadline = nil
         releaseAssertions()
         pausedForLock = false
         lockPausedAt = nil
@@ -715,10 +933,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             totalSeconds = 0
             deadline = nil
         }
-        if showPanelOnStart { showPanel() }
+        // Idle is quiet (menu-bar countdown only); Serious and
+        // Break show the pill. No-mode sessions keep the old
+        // show-on-start setting.
+        let show = mode.map { $0.showsPanelOnStart && showPanelOnStart } ?? showPanelOnStart
+        if show { showPanel() } else { panel?.orderOut(nil) }
         startTickTimer()
         buildMenu()
         updateUI()
+    }
+
+    /// Start a mode session: explicit minutes win, otherwise the
+    /// mode's Settings default (see resolvedMinutes).
+    func activate(mode: StayAwakeMode, minutes: Int? = nil) {
+        activate(minutes: resolvedMinutes(mode: mode, requested: minutes,
+                                          modeDefault: defaultMinutes(for: mode)),
+                 mode: mode)
     }
 
     func deactivate(chime: Bool = false) {
@@ -729,6 +959,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         startedAt = nil
         deadline = nil
         totalSeconds = 0
+        currentMode = nil
+        breakNudging = false
+        breakGraceDeadline = nil
+        panelExpanded = false
         panel?.orderOut(nil)
         if chime { NSSound(named: NSSound.Name("Glass"))?.play() }
         buildMenu()
@@ -742,7 +976,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     @objc func add15() {
-        guard isActive, let current = deadline else { return }
+        guard isActive, !breakNudging, let current = deadline else { return }
         deadline = current.addingTimeInterval(15 * 60)
         totalSeconds += 15 * 60
         updateUI()
@@ -752,8 +986,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         guard isActive else { return }
         tickCount += 1
         if let deadline, Date() >= deadline {
-            deactivate(chime: chimeOnEnd)
-            return
+            if currentMode == .breakMode {
+                // Break over: nudge first (I'm back / +5 min /
+                // Let it sleep) and hold the Mac through the
+                // grace period; no response means deactivate so
+                // the Mac may sleep instead of staying awake.
+                let past = Int(Date().timeIntervalSince(deadline))
+                switch breakPhase(secondsPastDeadline: past) {
+                case .running:
+                    break
+                case .nudging:
+                    if !breakNudging {
+                        breakNudging = true
+                        breakGraceDeadline = deadline.addingTimeInterval(TimeInterval(breakGraceSeconds))
+                        if chimeOnEnd { NSSound(named: NSSound.Name("Glass"))?.play() }
+                        showPanel(expanded: true)
+                        buildMenu()
+                        updateUI()
+                    }
+                case .expired:
+                    deactivate()
+                    return
+                }
+            } else {
+                deactivate(chime: chimeOnEnd)
+                return
+            }
         }
         // Battery checks roughly every 10 seconds (10 ticks at 1s).
         if tickCount % 10 == 0 {
@@ -771,7 +1029,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // (v2.5.1) — the countdown renders whole seconds, so a tick
         // that lands in the same second has nothing new to draw.
         let displaySecond: Int
-        if let deadline {
+        if breakNudging, let grace = breakGraceDeadline {
+            displaySecond = Int(grace.timeIntervalSinceNow)
+        } else if let deadline {
             displaySecond = Int(deadline.timeIntervalSinceNow)
         } else if let startedAt {
             displaySecond = Int(Date().timeIntervalSince(startedAt))
@@ -881,6 +1141,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         _ = button("Hide", x: 16, action: #selector(hidePanel))
         _ = button("+15 min", x: 168, action: #selector(add15Clicked))
         _ = button("Stop", x: 240, action: #selector(stopClicked))
+
+        // The collapsed capsule pill is one big borderless button:
+        // mode + countdown, click (or hover) expands to the card.
+        let pill = NSButton(title: pillText, target: self, action: #selector(pillClicked))
+        pill.frame = effect.bounds
+        pill.autoresizingMask = [.width, .height]
+        pill.isBordered = false
+        pill.bezelStyle = .rounded
+        effect.addSubview(pill)
+        pillButton = pill
+        // Hover expands, leaving collapses (except while the
+        // Break nudge is pinned open).
+        effect.addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self, userInfo: nil))
         applyTheme()
 
         // Default spot: top-right of the main screen, below the menu bar.
@@ -889,6 +1165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             p.setFrameOrigin(NSPoint(x: visible.maxX - 336, y: visible.maxY - 204))
         }
         panel = p
+        setPanelExpanded(false)
     }
 
     /// Repaint the whole panel from the current theme.
@@ -914,6 +1191,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                              .font: NSFont.systemFont(ofSize: 13)])
             button.contentTintColor = theme.buttonText
         }
+        panelView?.layer?.cornerRadius = panelExpanded ? 14 : pillSize.height / 2
+        paintPill()
+    }
+
+    /// Pill text with a mode-coloured dot: amber Serious, blue
+    /// Idle, green Break, theme accent for no-mode sessions.
+    private func paintPill() {
+        guard let pill = pillButton else { return }
+        let theme = currentTheme
+        let dotColor: NSColor
+        switch currentMode {
+        case .some(.serious): dotColor = Self.rgb(0.96, 0.65, 0.14)
+        case .some(.idle): dotColor = Self.rgb(0.35, 0.65, 1.0)
+        case .some(.breakMode): dotColor = Self.rgb(0.35, 0.85, 0.45)
+        case .none: dotColor = theme.accent
+        }
+        let text = NSMutableAttributedString(
+            string: "● ",
+            attributes: [.foregroundColor: dotColor,
+                         .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+        text.append(NSAttributedString(
+            string: pillText,
+            attributes: [.foregroundColor: theme.primaryText,
+                         .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)]))
+        pill.attributedTitle = text
+    }
+
+    /// Card buttons relabel for the Break nudge: the same three
+    /// buttons become I'm back / +5 min / Let it sleep.
+    private func refreshPanelButtons() {
+        let titles = breakNudging ? ["I'm back", "+5 min", "Let it sleep"]
+                                  : ["Hide", "+15 min", "Stop"]
+        for (button, title) in zip(panelButtons, titles) { button.title = title }
+    }
+
+    /// Resize pill <-> card anchored at the top-right corner, so
+    /// expanding grows left/down from where the pill sits.
+    private func setPanelExpanded(_ expanded: Bool) {
+        panelExpanded = expanded
+        makePanelIfNeeded()
+        guard let panel, let panelView else { return }
+        let size = expanded ? cardSize : pillSize
+        var frame = panel.frame
+        frame.origin.x = frame.maxX - size.width
+        frame.origin.y = frame.maxY - size.height
+        frame.size = size
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - size.width)
+            frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - size.height)
+        }
+        panel.setFrame(frame, display: true)
+        panelView.frame = NSRect(origin: .zero, size: size)
+        pillButton?.isHidden = expanded
+        for view in [titleLabel, timeLabel, statusLabel, endLabel, progressTrack] as [NSView?] {
+            view?.isHidden = !expanded
+        }
+        for button in panelButtons { button.isHidden = !expanded }
+        refreshPanelButtons()
+        applyTheme()
+    }
+
+    @objc private func pillClicked() { setPanelExpanded(true) }
+    @objc func mouseEntered(with event: NSEvent) {
+        if hasSession && !panelExpanded { setPanelExpanded(true) }
+    }
+    @objc func mouseExited(with event: NSEvent) {
+        if panelExpanded && !breakNudging { setPanelExpanded(false) }
     }
 
     private func setProgress(_ fraction: Double) {
@@ -922,13 +1266,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         fill.frame = NSRect(x: 0, y: 0, width: track.frame.width * CGFloat(clamped), height: 10)
     }
 
-    private func showPanel() {
+    private func showPanel(expanded: Bool = false) {
         makePanelIfNeeded()
+        setPanelExpanded(expanded || breakNudging)
         panel?.orderFrontRegardless()
+        updateUI()
     }
 
-    @objc private func hidePanel() { panel?.orderOut(nil) }
-    @objc private func add15Clicked() { add15() }
+    /// Hide — or, during the Break nudge, "I'm back": the break
+    /// session ends and normal activity keeps the Mac awake.
+    @objc private func hidePanel() {
+        if breakNudging { deactivate() } else { panel?.orderOut(nil) }
+    }
+    /// +15 min — or, during the Break nudge, +5 more minutes of break.
+    @objc private func add15Clicked() {
+        if breakNudging {
+            breakNudging = false
+            breakGraceDeadline = nil
+            startedAt = Date()
+            totalSeconds = 5 * 60
+            deadline = Date().addingTimeInterval(TimeInterval(totalSeconds))
+            setPanelExpanded(false)
+            buildMenu()
+            updateUI()
+        } else {
+            add15()
+        }
+    }
+    /// Stop — during the Break nudge this is "Let it sleep".
     @objc private func stopClicked() { deactivate() }
 
     // MARK: UI updates
@@ -943,6 +1308,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                             accessibilityDescription: active ? "StayAwake on" : "StayAwake off")
         image?.isTemplate = true
         return image
+    }
+
+    private var modeTitle: String {
+        switch currentMode {
+        case .some(.serious): return "📚 Serious"
+        case .some(.idle): return "⬇️ Idle"
+        case .some(.breakMode): return "☕ Break"
+        case .none: return "☕ StayAwake"
+        }
+    }
+    private var modeStatus: String {
+        switch currentMode {
+        case .some(.serious): return "Serious — studying / work, screen held awake"
+        case .some(.idle):
+            return idleKeepScreenAwake
+                ? "Idle — downloads & jobs, monitor held awake"
+                : "Idle — downloads & jobs, screen may sleep"
+        case .some(.breakMode): return "Break — Mac held awake while you're away"
+        case .none:
+            return displaySleepAllowed(mode: nil, allowDisplaySleep: allowDisplaySleep,
+                                       idleKeepScreenAwake: idleKeepScreenAwake)
+                ? "ON — system awake, display may sleep"
+                : "ON — holding screen awake"
+        }
     }
 
     private func updateUI() {
@@ -967,9 +1356,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                 if panelVisible { timeLabel?.stringValue = format(elapsed) }
             }
             if panelVisible {
+                titleLabel?.stringValue = modeTitle
                 statusLabel?.stringValue = "Paused — screen is locked"
                 endLabel?.stringValue = "Resumes when you unlock"
             }
+            pillText = "\(modeTitle) · paused"
+            paintPill()
             button.toolTip = "StayAwake is paused (screen locked)"
             return
         }
@@ -991,36 +1383,157 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // Panel labels/progress only repaint while the panel is on
         // screen (v2.5.1); the menu bar updates regardless.
         let panelVisible = panel?.isVisible == true
-        if let deadline {
+        if breakNudging, let grace = breakGraceDeadline {
+            let left = max(0, Int(grace.timeIntervalSinceNow))
+            button.title = button.image == nil ? "☕ Break? " + format(left) : "Break? " + format(left)
+            pillText = "☕ Break over · \(format(left))"
+            if panelVisible {
+                titleLabel?.stringValue = "☕ Break over"
+                timeLabel?.stringValue = format(left)
+                statusLabel?.stringValue = "Back from your break?"
+                endLabel?.stringValue = "Lets the Mac sleep if there's no response"
+                setProgress(1)
+            }
+            button.toolTip = "Break over — I'm back, +5 min, or let it sleep"
+        } else if let deadline {
             let left = Int(deadline.timeIntervalSinceNow)
             button.title = button.image == nil ? "☕ " + format(left) : format(left)
+            pillText = "\(modeTitle) · \(format(left))"
             if panelVisible {
+                titleLabel?.stringValue = modeTitle
                 timeLabel?.stringValue = format(left)
-                statusLabel?.stringValue = "ON — holding screen awake"
+                statusLabel?.stringValue = modeStatus
                 endLabel?.stringValue = "Ends " + endTimeFormatter.string(from: deadline)
                 if totalSeconds > 0 {
                     let elapsed = totalSeconds - left
                     setProgress(Double(elapsed) / Double(totalSeconds))
                 }
             }
+            button.toolTip = currentMode.map { "StayAwake \($0.title) is on" } ?? "StayAwake is on"
         } else {
             button.title = button.image == nil ? "☕ ∞" : "∞"
+            let elapsed = startedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+            pillText = "\(modeTitle) · ∞ \(format(elapsed))"
             if panelVisible {
-                let elapsed = startedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+                titleLabel?.stringValue = modeTitle
                 timeLabel?.stringValue = format(elapsed)
-                statusLabel?.stringValue = "ON — runs until you stop it"
+                statusLabel?.stringValue = currentMode == nil
+                    ? "ON — runs until you stop it" : modeStatus
                 endLabel?.stringValue = "No end time"
                 setProgress(1)
             }
+            button.toolTip = currentMode.map { "StayAwake \($0.title) is on" } ?? "StayAwake is on"
         }
-        button.toolTip = "StayAwake is on"
+        paintPill()
     }
 
     // MARK: Menu
+    /// Variation B (v2.6): three mode tiles with one-tap duration
+    /// pills as a custom menu-item view. Tapping a pill starts
+    /// that mode for that long; tapping the tile itself starts
+    /// the mode's Settings default. The running (or last) mode's
+    /// tile is highlighted, and each mode's default pill is
+    /// accented.
+    private func makeModeTilesView() -> NSView {
+        let width: CGFloat = 348
+        let rowHeight: CGFloat = 64
+        let gap: CGFloat = 6
+        let modes = StayAwakeMode.allCases
+        let height = CGFloat(modes.count) * rowHeight + CGFloat(modes.count - 1) * gap + 12
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let highlighted = currentMode ?? lastMode
+        for (index, mode) in modes.enumerated() {
+            let y = height - 6 - CGFloat(index + 1) * rowHeight - CGFloat(index) * gap
+            let row = NSView(frame: NSRect(x: 6, y: y, width: width - 12, height: rowHeight))
+            row.wantsLayer = true
+            row.layer?.cornerRadius = 10
+            let isHighlighted = mode == highlighted
+            row.layer?.backgroundColor = NSColor.controlAccentColor
+                .withAlphaComponent(isHighlighted ? 0.26 : 0.10).cgColor
+            if isHighlighted {
+                row.layer?.borderWidth = 1.5
+                row.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            }
+            container.addSubview(row)
+
+            // Whole-tile tap starts the mode's default duration.
+            let tileTap = NSButton(title: "", target: self, action: #selector(modePillClicked(_:)))
+            tileTap.frame = NSRect(x: 0, y: 0, width: 142, height: rowHeight)
+            tileTap.isBordered = false
+            tileTap.tag = index * 100000 + defaultMinutes(for: mode)
+            row.addSubview(tileTap)
+
+            let icon = NSImageView(frame: NSRect(x: 12, y: rowHeight - 34, width: 22, height: 22))
+            icon.image = NSImage(systemSymbolName: mode.symbolName,
+                                 accessibilityDescription: mode.title)
+            icon.contentTintColor = .labelColor
+            row.addSubview(icon)
+
+            let title = NSTextField(labelWithString: mode.title)
+            title.frame = NSRect(x: 42, y: rowHeight - 32, width: 100, height: 20)
+            title.font = .systemFont(ofSize: 14, weight: .semibold)
+            title.textColor = .labelColor
+            row.addSubview(title)
+
+            let tagline = NSTextField(wrappingLabelWithString: mode.tagline)
+            tagline.frame = NSRect(x: 12, y: 6, width: 128, height: 26)
+            tagline.font = .systemFont(ofSize: 10)
+            tagline.textColor = .secondaryLabelColor
+            row.addSubview(tagline)
+
+            // Duration pills, right-aligned in the tile.
+            let pills = mode.durations
+            let pillWidth: CGFloat = pills.count > 3 ? 44 : 54
+            let pillGap: CGFloat = 4
+            let pillsWidth = CGFloat(pills.count) * pillWidth + CGFloat(pills.count - 1) * pillGap
+            var pillX = (width - 12) - 10 - pillsWidth
+            for minutes in pills {
+                let isDefault = minutes == defaultMinutes(for: mode)
+                let pill = NSButton(title: StayAwakeMode.durationLabel(minutes),
+                                    target: self, action: #selector(modePillClicked(_:)))
+                pill.frame = NSRect(x: pillX, y: (rowHeight - 28) / 2, width: pillWidth, height: 28)
+                pill.bezelStyle = .rounded
+                pill.tag = index * 100000 + minutes
+                if isDefault {
+                    pill.bezelColor = .controlAccentColor
+                    pill.attributedTitle = NSAttributedString(
+                        string: StayAwakeMode.durationLabel(minutes),
+                        attributes: [.foregroundColor: NSColor.white,
+                                     .font: NSFont.systemFont(ofSize: 12, weight: .bold)])
+                } else {
+                    pill.attributedTitle = NSAttributedString(
+                        string: StayAwakeMode.durationLabel(minutes),
+                        attributes: [.foregroundColor: NSColor.labelColor,
+                                     .font: NSFont.systemFont(ofSize: 12)])
+                }
+                row.addSubview(pill)
+                pillX += pillWidth + pillGap
+            }
+        }
+        return container
+    }
+
+    @objc private func modePillClicked(_ sender: NSButton) {
+        let modes = StayAwakeMode.allCases
+        let index = sender.tag / 100000
+        guard modes.indices.contains(index) else { return }
+        let minutes = sender.tag % 100000
+        mainMenu?.cancelTracking()
+        activate(mode: modes[index], minutes: minutes)
+    }
+
     private func buildMenu() {
+        hasBattery = batteryInfo().0 != nil
         let menu = NSMenu()
-        let header = NSMenuItem(title: isActive ? "StayAwake is ON" : "StayAwake is OFF",
-                                action: nil, keyEquivalent: "")
+        let headerTitle: String
+        if breakNudging {
+            headerTitle = "Break over — waiting for you"
+        } else if isActive, let mode = currentMode {
+            headerTitle = "StayAwake is ON — \(mode.title)"
+        } else {
+            headerTitle = isActive ? "StayAwake is ON" : "StayAwake is OFF"
+        }
+        let header = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
         let versionItem = NSMenuItem(title: "Version \(currentVersion)", action: nil, keyEquivalent: "")
@@ -1028,6 +1541,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         menu.addItem(versionItem)
         menu.addItem(.separator())
 
+        // One-tap mode tiles with duration pills (Variation B).
+        let tiles = NSMenuItem()
+        tiles.view = makeModeTilesView()
+        menu.addItem(tiles)
+
+        // Custom minutes per mode, plus the legacy no-mode presets.
+        let customItem = NSMenuItem(title: "Custom minutes", action: nil, keyEquivalent: "")
+        let customMenu = NSMenu()
+        for mode in StayAwakeMode.allCases {
+            let item = NSMenuItem(title: "\(mode.title)…",
+                                  action: #selector(customModeClicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            customMenu.addItem(item)
+        }
+        customMenu.addItem(.separator())
+        let legacy = NSMenuItem(title: "No mode…",
+                                action: #selector(customClicked), keyEquivalent: "")
+        legacy.target = self
+        customMenu.addItem(legacy)
+        customItem.submenu = customMenu
+        menu.addItem(customItem)
+
+        let moreItem = NSMenuItem(title: "More durations (no mode)", action: nil, keyEquivalent: "")
+        let moreMenu = NSMenu()
         let presets: [(String, Int)] = [
             ("Activate for 15 minutes", 15), ("Activate for 30 minutes", 30),
             ("Activate for 1 hour", 60), ("Activate for 2 hours", 120),
@@ -1038,12 +1576,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             let item = NSMenuItem(title: title, action: #selector(presetClicked(_:)), keyEquivalent: "")
             item.representedObject = mins
             item.target = self
-            menu.addItem(item)
+            moreMenu.addItem(item)
         }
-        let custom = NSMenuItem(title: "Activate for custom minutes…",
-                                action: #selector(customClicked), keyEquivalent: "")
-        custom.target = self
-        menu.addItem(custom)
+        moreItem.submenu = moreMenu
+        menu.addItem(moreItem)
         menu.addItem(.separator())
 
         let show = NSMenuItem(title: "Show mini timer",
@@ -1054,32 +1590,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
 
         let add = NSMenuItem(title: "Add 15 minutes", action: #selector(add15Clicked), keyEquivalent: "")
         add.target = self
-        add.isEnabled = isActive && !isIndefinite
+        add.isEnabled = isActive && !isIndefinite && !breakNudging
         menu.addItem(add)
 
-        let stop = NSMenuItem(title: "Deactivate", action: #selector(stopClicked), keyEquivalent: "")
+        let stop = NSMenuItem(title: breakNudging ? "Let it sleep" : "Deactivate",
+                              action: #selector(stopClicked), keyEquivalent: "")
         stop.target = self
         stop.isEnabled = isActive
         menu.addItem(stop)
         menu.addItem(.separator())
 
-        let disp = NSMenuItem(title: "Allow display to sleep while awake",
-                              action: #selector(toggleDisplaySleep), keyEquivalent: "")
-        disp.target = self
-        disp.state = allowDisplaySleep ? .on : .off
-        menu.addItem(disp)
+        // Idle's monitor rule is the display toggle that matters
+        // on a desktop; the legacy global toggle lives in
+        // Settings → Advanced for no-mode sessions.
+        let idleScreen = NSMenuItem(title: "Idle: keep monitor awake",
+                                    action: #selector(toggleIdleKeepScreen), keyEquivalent: "")
+        idleScreen.target = self
+        idleScreen.state = idleKeepScreenAwake ? .on : .off
+        menu.addItem(idleScreen)
 
-        let batt = NSMenuItem(title: "Deactivate when switching to battery",
-                              action: #selector(toggleOffOnBattery), keyEquivalent: "")
-        batt.target = self
-        batt.state = offOnBattery ? .on : .off
-        menu.addItem(batt)
+        // Battery options only exist on a Mac with a battery —
+        // hidden entirely on a desktop.
+        if batteryControlsVisible(hasBattery: hasBattery) {
+            let batt = NSMenuItem(title: "Deactivate when switching to battery",
+                                  action: #selector(toggleOffOnBattery), keyEquivalent: "")
+            batt.target = self
+            batt.state = offOnBattery ? .on : .off
+            menu.addItem(batt)
 
-        let guardItem = NSMenuItem(title: "Stop at 20% battery",
-                                   action: #selector(toggleLowBatteryGuard), keyEquivalent: "")
-        guardItem.target = self
-        guardItem.state = lowBatteryGuard ? .on : .off
-        menu.addItem(guardItem)
+            let guardItem = NSMenuItem(title: "Stop at 20% battery",
+                                       action: #selector(toggleLowBatteryGuard), keyEquivalent: "")
+            guardItem.target = self
+            guardItem.state = lowBatteryGuard ? .on : .off
+            menu.addItem(guardItem)
+        }
 
         let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         let themeMenu = NSMenu()
@@ -1148,7 +1692,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         }
     }
 
-    @objc private func showPanelClicked() { showPanel() }
+    @objc private func customModeClicked(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = StayAwakeMode(rawValue: raw) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "\(mode.title) — custom duration"
+        alert.informativeText = "Keep this Mac awake in \(mode.title) mode for how many minutes?"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        field.stringValue = String(defaultMinutes(for: mode) > 0 ? defaultMinutes(for: mode) : 60)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Activate")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn, let mins = parseCustomMinutes(field.stringValue) {
+            activate(mode: mode, minutes: mins)
+        }
+    }
+
+    @objc private func toggleIdleKeepScreen() {
+        idleKeepScreenAwake.toggle()
+        if isActive && currentMode == .idle {
+            // Apply the new monitor rule to the running session.
+            releaseAssertions()
+            if !createAssertions() { sleepAssertionFailed() }
+        }
+        buildMenu()
+        updateUI()
+    }
+
+    @objc private func showPanelClicked() { showPanel(expanded: true) }
 
     @objc private func toggleDisplaySleep() {
         allowDisplaySleep.toggle()
@@ -1311,6 +1883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         if hasSession {
             // Freeze-frame the session across the locked interval.
             if let d = deadline { deadline = d.addingTimeInterval(lockedFor) }
+            if let g = breakGraceDeadline { breakGraceDeadline = g.addingTimeInterval(lockedFor) }
             if let s = startedAt { startedAt = s.addingTimeInterval(lockedFor) }
             if !createAssertions() { sleepAssertionFailed() }
         }
@@ -1357,22 +1930,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         genActivateAtLaunchBox = checkbox("Activate at launch", 202, #selector(genActivateAtLaunchToggled(_:)))
         genLeftClickBox = checkbox("Activate on left-click", 172, #selector(genLeftClickToggled(_:)))
         genShowPanelBox = checkbox("Show the mini timer when a session starts", 112, #selector(genShowPanelToggled(_:)))
+        genIdleScreenBox = checkbox("Idle: keep the monitor awake", 76, #selector(genIdleScreenToggled(_:)))
         general.addSubview(genLaunchLoginBox!)
         general.addSubview(genActivateAtLaunchBox!)
         general.addSubview(genLeftClickBox!)
         general.addSubview(caption("With left-click activation on, a right-click (or Control-click) opens the menu instead.", 142, 26))
         general.addSubview(genShowPanelBox!)
+        general.addSubview(genIdleScreenBox!)
+        general.addSubview(caption("Idle holds the monitor awake through long downloads and jobs. Turn this off to let the screen sleep while the Mac keeps working.", 30, 40))
 
         // — Appearance —
         let appearance = NSView()
         let themeLabel = NSTextField(labelWithString: "Mini timer theme:")
-        themeLabel.frame = NSRect(x: 24, y: 248, width: 300, height: 18)
+        themeLabel.frame = NSRect(x: 24, y: 266, width: 300, height: 18)
         themeLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         appearance.addSubview(themeLabel)
         swatchButtons = []
         for (i, theme) in themes.enumerated() {
             let b = NSButton(title: theme.name, target: self, action: #selector(swatchClicked(_:)))
-            b.frame = NSRect(x: 24 + CGFloat(i) * 106, y: 210, width: 100, height: 34)
+            b.frame = NSRect(x: 24 + CGFloat(i % 3) * 140, y: i < 3 ? 228 : 190, width: 132, height: 32)
             b.setButtonType(.pushOnPushOff)
             b.bezelStyle = .rounded
             b.bezelColor = theme.background
@@ -1384,23 +1960,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             swatchButtons.append(b)
             appearance.addSubview(b)
         }
-        let bg = NSView(frame: NSRect(x: 66, y: 52, width: 320, height: 140))
+        let bg = NSView(frame: NSRect(x: 66, y: 40, width: 320, height: 132))
         bg.wantsLayer = true
         bg.layer?.cornerRadius = 12
         bg.layer?.masksToBounds = true
         let pTitle = NSTextField(labelWithString: "☕ StayAwake")
-        pTitle.frame = NSRect(x: 16, y: 112, width: 220, height: 18)
+        pTitle.frame = NSRect(x: 16, y: 102, width: 220, height: 18)
         pTitle.font = .systemFont(ofSize: 13, weight: .semibold)
         bg.addSubview(pTitle)
         let pTime = NSTextField(labelWithString: "24:59")
-        pTime.frame = NSRect(x: 16, y: 76, width: 220, height: 32)
+        pTime.frame = NSRect(x: 16, y: 68, width: 220, height: 32)
         pTime.font = .monospacedDigitSystemFont(ofSize: 24, weight: .bold)
         bg.addSubview(pTime)
         let pStatus = NSTextField(labelWithString: "ON — holding screen awake")
-        pStatus.frame = NSRect(x: 16, y: 60, width: 280, height: 14)
+        pStatus.frame = NSRect(x: 16, y: 52, width: 280, height: 14)
         pStatus.font = .systemFont(ofSize: 11)
         bg.addSubview(pStatus)
-        let pTrack = NSView(frame: NSRect(x: 16, y: 42, width: 288, height: 8))
+        let pTrack = NSView(frame: NSRect(x: 16, y: 36, width: 288, height: 8))
         pTrack.wantsLayer = true
         pTrack.layer?.cornerRadius = 4
         let pFill = NSView(frame: NSRect(x: 0, y: 0, width: 170, height: 8))
@@ -1410,7 +1986,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         bg.addSubview(pTrack)
         var pills: [(NSView, NSTextField)] = []
         for (title, x, w) in [("Hide", 16.0, 64.0), ("+15 min", 168.0, 64.0), ("Stop", 240.0, 64.0)] {
-            let pill = NSView(frame: NSRect(x: x, y: 10, width: w, height: 22))
+            let pill = NSView(frame: NSRect(x: x, y: 8, width: w, height: 22))
             pill.wantsLayer = true
             pill.layer?.cornerRadius = 6
             let lab = NSTextField(labelWithString: title)
@@ -1429,7 +2005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         previewTrack = pTrack
         previewFill = pFill
         previewPills = pills
-        appDimIconBox = checkbox("Dim the menu bar icon while StayAwake is off", 14, #selector(appDimIconToggled(_:)))
+        appDimIconBox = checkbox("Dim the menu bar icon while StayAwake is off", 10, #selector(appDimIconToggled(_:)))
         appearance.addSubview(appDimIconBox!)
 
         // — Shortcuts —
@@ -1447,30 +2023,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         clear.bezelStyle = .rounded
         shortcuts.addSubview(clear)
         shortcuts.addSubview(caption("Recommended: ⌃⌥⌘S — already set as the default.", 158))
-        shortcuts.addSubview(caption("StayAwake also answers to URLs, so Apple Shortcuts, scripts, Raycast, and Alfred can drive it: stayawake://activate?minutes=30, stayawake://deactivate, stayawake://toggle.", 96, 44))
+        shortcuts.addSubview(caption("StayAwake also answers to URLs, so Apple Shortcuts, scripts, Raycast, and Alfred can drive it: stayawake://activate?mode=serious&minutes=240, stayawake://activate?mode=idle, stayawake://activate?minutes=30, stayawake://deactivate, stayawake://toggle.", 84, 56))
 
         // — Advanced —
         let advanced = NSView()
         let durLabel = NSTextField(labelWithString: "Default duration:")
-        durLabel.frame = NSRect(x: 24, y: 234, width: 130, height: 18)
+        durLabel.frame = NSRect(x: 24, y: 266, width: 150, height: 18)
         advanced.addSubview(durLabel)
-        let popup = NSPopUpButton(frame: NSRect(x: 150, y: 230, width: 190, height: 26), pullsDown: false)
+        let popup = NSPopUpButton(frame: NSRect(x: 180, y: 262, width: 190, height: 26), pullsDown: false)
         for (title, _) in durationChoices { popup.addItem(withTitle: title) }
         popup.target = self
         popup.action = #selector(durationPopupChanged)
         advanced.addSubview(popup)
         advDurationPopup = popup
-        advDisplaySleepBox = checkbox("Allow display to sleep while awake", 190, #selector(advDisplaySleepToggled(_:)))
-        advPauseLockBox = checkbox("Pause while the screen is locked", 160, #selector(advPauseLockToggled(_:)))
-        advOffBatteryBox = checkbox("Deactivate when switching to battery", 130, #selector(advOffBatteryToggled(_:)))
-        advLowBatteryBox = checkbox("Stop at 20% battery", 100, #selector(advLowBatteryToggled(_:)))
-        advChimeBox = checkbox("Play a sound when a session ends", 70, #selector(advChimeToggled(_:)))
+        // Per-mode defaults (v2.6): what a tile tap, and a mode
+        // URL with no minutes, start with.
+        modeDefaultPopups = []
+        for (index, mode) in StayAwakeMode.allCases.enumerated() {
+            let y = CGFloat(234 - index * 28)
+            let label = NSTextField(labelWithString: "\(mode.title) default:")
+            label.frame = NSRect(x: 24, y: y + 4, width: 150, height: 18)
+            advanced.addSubview(label)
+            let modePopup = NSPopUpButton(frame: NSRect(x: 180, y: y, width: 190, height: 26), pullsDown: false)
+            for minutes in mode.durations {
+                modePopup.addItem(withTitle: minutes == 0 ? "Indefinitely"
+                    : (minutes % 60 == 0 ? "\(minutes / 60) hours" : "\(minutes) minutes"))
+            }
+            modePopup.tag = index
+            modePopup.target = self
+            modePopup.action = #selector(modeDefaultPopupChanged(_:))
+            advanced.addSubview(modePopup)
+            modeDefaultPopups.append(modePopup)
+        }
+        advDisplaySleepBox = checkbox("Allow display to sleep while awake (no-mode sessions)", 146, #selector(advDisplaySleepToggled(_:)))
+        advPauseLockBox = checkbox("Pause while the screen is locked", 122, #selector(advPauseLockToggled(_:)))
+        advOffBatteryBox = checkbox("Deactivate when switching to battery", 98, #selector(advOffBatteryToggled(_:)))
+        advLowBatteryBox = checkbox("Stop at 20% battery", 74, #selector(advLowBatteryToggled(_:)))
+        advChimeBox = checkbox("Play a sound when a session ends", 50, #selector(advChimeToggled(_:)))
         advanced.addSubview(advDisplaySleepBox!)
         advanced.addSubview(advPauseLockBox!)
         advanced.addSubview(advOffBatteryBox!)
         advanced.addSubview(advLowBatteryBox!)
         advanced.addSubview(advChimeBox!)
-        advanced.addSubview(caption("The default duration is what the hotkey, left-click activation, and Activate at launch use.", 30, 26))
+        let advCaption = caption("The default duration is what the hotkey, left-click activation, and Activate at launch use.", 8, 36)
+        advanced.addSubview(advCaption)
+        advCaptionLabel = advCaption
 
         // — Updates —
         let updates = NSView()
@@ -1532,6 +2129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         genActivateAtLaunchBox?.state = activateAtLaunch ? .on : .off
         genLeftClickBox?.state = activateOnLeftClick ? .on : .off
         genShowPanelBox?.state = showPanelOnStart ? .on : .off
+        genIdleScreenBox?.state = idleKeepScreenAwake ? .on : .off
+        for (index, modePopup) in modeDefaultPopups.enumerated() {
+            let mode = StayAwakeMode.allCases[index]
+            let idx = mode.durations.firstIndex(of: defaultMinutes(for: mode)) ?? 0
+            modePopup.selectItem(at: idx)
+        }
         if let popup = advDurationPopup {
             let idx = durationChoices.firstIndex(where: { $0.1 == defaultMinutes }) ?? 0
             popup.selectItem(at: idx)
@@ -1540,6 +2143,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         advPauseLockBox?.state = pauseOnLock ? .on : .off
         advOffBatteryBox?.state = offOnBattery ? .on : .off
         advLowBatteryBox?.state = lowBatteryGuard ? .on : .off
+        // Desktop-first: with no battery the battery controls sit
+        // disabled/dormant and the caption says why.
+        let batteryLive = batteryControlsVisible(hasBattery: hasBattery)
+        advOffBatteryBox?.isEnabled = batteryLive
+        advLowBatteryBox?.isEnabled = batteryLive
+        advCaptionLabel?.stringValue = batteryLive
+            ? "The default duration is what the hotkey, left-click activation, and Activate at launch use."
+            : "No battery detected — the battery options above are dormant on this desktop. The default duration is what the hotkey and left-click activation use."
         advChimeBox?.state = chimeOnEnd ? .on : .off
         updatesStatusLabel?.stringValue = updateStatusText
         appDimIconBox?.state = dimIconWhenOff ? .on : .off
@@ -1563,6 +2174,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
     @objc private func genShowPanelToggled(_ sender: NSButton) {
         showPanelOnStart = sender.state == .on
+    }
+    @objc private func genIdleScreenToggled(_ sender: NSButton) {
+        idleKeepScreenAwake = sender.state == .on
+        if isActive && currentMode == .idle {
+            releaseAssertions()
+            if !createAssertions() { sleepAssertionFailed() }
+        }
+        buildMenu()
+        updateUI()
+    }
+    @objc private func modeDefaultPopupChanged(_ sender: NSPopUpButton) {
+        let modes = StayAwakeMode.allCases
+        guard modes.indices.contains(sender.tag) else { return }
+        let mode = modes[sender.tag]
+        let idx = sender.indexOfSelectedItem
+        guard mode.durations.indices.contains(idx) else { return }
+        switch mode {
+        case .serious: seriousDefaultMinutes = mode.durations[idx]
+        case .idle: idleDefaultMinutes = mode.durations[idx]
+        case .breakMode: breakDefaultMinutes = mode.durations[idx]
+        }
+        buildMenu() // re-accent the default pills
     }
     @objc private func appDimIconToggled(_ sender: NSButton) {
         dimIconWhenOff = sender.state == .on
