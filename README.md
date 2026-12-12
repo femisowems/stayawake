@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/femisowems/stayawake/actions/workflows/build.yml"><img src="https://github.com/femisowems/stayawake/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.6.1-0f766e" alt="Version v2.6.1"></a>
+  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.6.2-0f766e" alt="Version v2.6.2"></a>
   <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/github/downloads/femisowems/stayawake/total" alt="Downloads"></a>
   <a href="https://github.com/femisowems/stayawake/blob/main/LICENSE"><img src="https://img.shields.io/github/license/femisowems/stayawake" alt="License"></a>
 </p>
@@ -64,16 +64,20 @@ of the mini timer restyling as you pick.*
 - **Preset durations** — 15 min, 30 min, 1 hour, 2 hours, 4 hours, 8 hours
   (under *More durations (no mode)*), plus custom minutes per mode and
   indefinite sessions.
-- **Floating mini timer** — a capsule pill in the corner showing the mode
+- **Floating mini timer** — a capsule pill showing the mode
   and live countdown. Hovering previews the rounded card (progress bar,
   end time, **+15 min**, **Stop**, and **Hide**); **clicking the pill
   switches to the full mini timer and it stays**, and the card's chevron
-  (⌄, top-right) switches back to the pill. **Settings → General → Mini
+  (⌄, top-right) switches back to the pill. **Right-click the pill or
+  the card** to switch between *Pill* and *Mini Timer* (checkmark on
+  the current form), and **drag either form anywhere** — it stays
+  where you drop it, across form switches, sessions, and relaunches,
+  and can never be lost off-screen. **Settings → General → Mini
   timer form** picks which form a session starts in — *Pill* (the
   default) or *Full timer* — and applies live. It is
   *truly* always on top: it floats above other windows, follows you
-  across Spaces, shows over full-screen apps, and the card can be dragged
-  anywhere. *Show mini timer* in the menu brings it back.
+  across Spaces, and shows over full-screen apps. *Show mini timer*
+  in the menu brings it back.
 - **Real sleep prevention** — IOKit power management assertions prevent
   system sleep for the whole session; display sleep is also prevented
   unless you turn it off (below).
@@ -280,11 +284,12 @@ Click the menu bar icon to open the menu:
 | **Quit StayAwake** | Quit the app (also ends any session). |
 
 While a session runs, the menu bar shows ☕ plus the time remaining, and
-the mini-timer pill shows the mode and countdown in the corner — hover to
+the mini-timer pill shows the mode and countdown — hover to
 preview the card with the progress bar and exact end time, or click the
 pill to switch to the full mini timer for good (the card's ⌄ chevron
 switches back; Settings → General → *Mini timer form* sets the starting
-form). Use
+form). **Right-click** the pill or card to switch forms, and **drag**
+either one anywhere on screen — the spot is remembered. Use
 **+15 min** on the card to extend a session without reopening the menu, or
 **Stop** to end it on the spot. Idle runs quietly with no pill; Break ends
 with the I'm back / +5 min / Let it sleep nudge.

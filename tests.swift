@@ -1,4 +1,4 @@
-// StayAwake logic tests (v2.6.1).
+// StayAwake logic tests (v2.6.2).
 //
 // Built only by run-tests.sh, which CI runs before the app
 // build: bash run-tests.sh (it strips the app entry from
@@ -355,6 +355,148 @@ struct StayAwakeTests {
               nudgeFull.isExpanded)
         nudgeFull.nudgeResolved()
         check("form: +5 returns to collapsed pill", !nudgeFull.isExpanded)
+
+        // Drag + right-click switching (v2.6.2): click-vs-drag
+        // threshold, position clamping/anchoring, saved-position
+        // parsing, context-menu checkmark + picks.
+        check("drag: no movement is a click",
+              !isDragMovement(from: NSPoint(x: 10, y: 10),
+                              to: NSPoint(x: 10, y: 10)))
+        check("drag: movement at threshold is a click",
+              !isDragMovement(from: .zero,
+                              to: NSPoint(x: panelDragThreshold, y: 0)))
+        check("drag: movement past threshold drags",
+              isDragMovement(from: .zero,
+                             to: NSPoint(x: panelDragThreshold + 1, y: 0)))
+        check("drag: diagonal movement counts",
+              isDragMovement(from: .zero, to: NSPoint(x: 3, y: 3)))
+        check("drag: small diagonal stays a click",
+              !isDragMovement(from: .zero, to: NSPoint(x: 2, y: 2)))
+        check("drag: custom threshold honoured",
+              isDragMovement(from: .zero, to: NSPoint(x: 6, y: 0),
+                             threshold: 5)
+              && !isDragMovement(from: .zero, to: NSPoint(x: 5, y: 0),
+                                 threshold: 5))
+
+        // Saved anchor parsing: missing/non-finite means default.
+        checkEqual("position: anchor defaults keys",
+                   [panelAnchorXDefaultsKey, panelAnchorYDefaultsKey],
+                   ["miniTimerAnchorX", "miniTimerAnchorY"])
+        checkEqual("position: stored anchor restored",
+                   resolvedPanelAnchor(storedX: 1200, storedY: 800),
+                   NSPoint(x: 1200, y: 800))
+        check("position: missing anchor is default",
+              resolvedPanelAnchor(storedX: nil, storedY: 800) == nil
+              && resolvedPanelAnchor(storedX: 1200, storedY: nil) == nil
+              && resolvedPanelAnchor(storedX: nil, storedY: nil) == nil)
+        check("position: non-finite anchor is default",
+              resolvedPanelAnchor(storedX: .nan, storedY: 800) == nil
+              && resolvedPanelAnchor(storedX: 1200, storedY: .infinity) == nil)
+
+        // Clamping: inside stays, edges pull back, off-screen
+        // (display gone) lands on the nearest visible screen.
+        let mainScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let sideScreen = NSRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let pill = NSSize(width: 232, height: 44)
+        let card = NSSize(width: 320, height: 188)
+        checkEqual("clamp: on-screen frame unchanged",
+                   clampedPanelFrame(NSRect(x: 100, y: 100,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: [mainScreen]),
+                   NSRect(x: 100, y: 100, width: 232, height: 44))
+        checkEqual("clamp: past right edge pulls back",
+                   clampedPanelFrame(NSRect(x: 1400, y: 800,
+                                            width: card.width,
+                                            height: card.height),
+                                     visibleFrames: [mainScreen]).origin,
+                   NSPoint(x: 1440 - 320, y: 900 - 188))
+        checkEqual("clamp: past left/bottom pulls back",
+                   clampedPanelFrame(NSRect(x: -500, y: -500,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: [mainScreen]).origin,
+                   NSPoint(x: 0, y: 0))
+        checkEqual("clamp: frame on second display stays there",
+                   clampedPanelFrame(NSRect(x: 3000, y: 900,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: [mainScreen, sideScreen]).origin,
+                   NSPoint(x: 3000, y: 900))
+        checkEqual("clamp: second-display edge pulls back there",
+                   clampedPanelFrame(NSRect(x: 3200, y: 1050,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: [mainScreen, sideScreen]).origin,
+                   NSPoint(x: 1440 + 1920 - 232, y: 1080 - 44))
+        checkEqual("clamp: stranded frame lands on nearest screen",
+                   clampedPanelFrame(NSRect(x: 5000, y: 400,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: [mainScreen, sideScreen]).origin.x,
+                   1440 + 1920 - 232)
+        checkEqual("clamp: no screens leaves frame alone",
+                   clampedPanelFrame(NSRect(x: 10, y: 10,
+                                            width: pill.width,
+                                            height: pill.height),
+                                     visibleFrames: []),
+                   NSRect(x: 10, y: 10, width: 232, height: 44))
+
+        // Anchor preservation: pill and card share the top-right
+        // corner, so switching forms never jumps corners — even
+        // dragged to the left or bottom edge, where the card
+        // grows right/up only as far as clamping requires.
+        let anchor = NSPoint(x: 1200, y: 800)
+        let pillFrame = anchoredPanelFrame(anchor: anchor, size: pill,
+                                           visibleFrames: [mainScreen])
+        let cardFrame = anchoredPanelFrame(anchor: anchor, size: card,
+                                           visibleFrames: [mainScreen])
+        checkEqual("anchor: pill top-right is the anchor",
+                   NSPoint(x: pillFrame.maxX, y: pillFrame.maxY), anchor)
+        checkEqual("anchor: card top-right is the anchor",
+                   NSPoint(x: cardFrame.maxX, y: cardFrame.maxY), anchor)
+        let leftCard = anchoredPanelFrame(
+            anchor: NSPoint(x: 232, y: 800), size: card,
+            visibleFrames: [mainScreen])
+        checkEqual("anchor: card at left edge clamps on screen",
+                   leftCard.origin.x, 0)
+        checkEqual("anchor: left-edge card keeps its top",
+                   leftCard.maxY, 800)
+        let bottomPill = anchoredPanelFrame(
+            anchor: NSPoint(x: 1200, y: 44), size: pill,
+            visibleFrames: [mainScreen])
+        checkEqual("anchor: pill at bottom edge stays put",
+                   NSPoint(x: bottomPill.maxX, y: bottomPill.maxY),
+                   NSPoint(x: 1200, y: 44))
+
+        // Context menu: checkmark follows the form on screen;
+        // picks pin/collapse like click/chevron; the nudge
+        // refuses a Pill pick.
+        checkEqual("menu: pill form checkmarked",
+                   contextMenuCheckedForm(isExpanded: false), .pill)
+        checkEqual("menu: card form checkmarked as Mini Timer",
+                   contextMenuCheckedForm(isExpanded: true), .full)
+        var menuForm = MiniTimerFormState()
+        menuForm.sessionStarted()
+        menuForm.contextMenuPicked(.full)
+        check("menu: picking Mini Timer pins the card",
+              menuForm.isExpanded && menuForm.pinnedExpanded)
+        menuForm.mouseExited()
+        check("menu: picked card survives mouse-exit",
+              menuForm.isExpanded)
+        menuForm.contextMenuPicked(.pill)
+        check("menu: picking Pill collapses", !menuForm.isExpanded)
+        menuForm.mouseEntered(hasSession: true)
+        check("menu: picking Pill suppresses hover like chevron",
+              !menuForm.isExpanded)
+        var menuNudge = MiniTimerFormState()
+        menuNudge.sessionStarted()
+        menuNudge.nudgeStarted()
+        menuNudge.contextMenuPicked(.pill)
+        check("menu: nudge refuses Pill pick", menuNudge.isExpanded)
+        menuNudge.nudgeResolved()
+        check("menu: nudge answer returns to pill",
+              !menuNudge.isExpanded)
 
         print("—")
         if failedChecks == 0 {
