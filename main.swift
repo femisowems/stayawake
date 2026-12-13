@@ -3662,6 +3662,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             settingsSectionDocuments[section] = FlippedView(
                 frame: NSRect(x: 0, y: 0, width: 472, height: 400))
         }
+        for entry in settingsGroups {
+            settingsSectionDocuments[entry.section]?.addSubview(entry.view)
+        }
         let searchDocument = FlippedView(frame: NSRect(x: 0, y: 0, width: 472, height: 400))
         let noResults = label("No settings match your search.",
                               color: .secondaryLabelColor)
