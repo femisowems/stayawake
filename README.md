@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/femisowems/stayawake/actions/workflows/build.yml"><img src="https://github.com/femisowems/stayawake/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.6.2-0f766e" alt="Version v2.6.2"></a>
+  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.7.0-0f766e" alt="Version v2.7.0"></a>
   <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/github/downloads/femisowems/stayawake/total" alt="Downloads"></a>
   <a href="https://github.com/femisowems/stayawake/blob/main/LICENSE"><img src="https://img.shields.io/github/license/femisowems/stayawake" alt="License"></a>
 </p>
@@ -32,10 +32,11 @@ anywhere**.
 *The floating mini timer (Daylight theme) — always on top, with the live
 countdown, the end time, and Hide / +15 min / Stop controls.*
 
-![StayAwake Settings, Appearance tab](screenshot-settings.png)
+![StayAwake Settings window](screenshot-settings.png)
 
-*Settings → Appearance: the six themes as swatches, with a live preview
-of the mini timer restyling as you pick.*
+*Settings (sidebar redesign in v2.7 — screenshot pending retake on a Mac):
+search every setting, grouped cards, and a live preview of both the pill
+and the full mini timer restyling as you pick a theme, form, or size.*
 
 ---
 
@@ -113,18 +114,27 @@ of the mini timer restyling as you pick.*
   near-invisible on light backgrounds, which is why Frosted Glass is
   near-opaque and never the default.
 - **A Settings window of its own** — **Settings…** (⌘,) opens a
-  five-tab window: *General* (mini timer form — Pill or Full timer,
-  launch at login, activate at launch, activate on left-click, mini
-  timer on start, Idle keep-monitor-awake),
-  *Appearance* (the six themes as swatches with a **live preview** of the
-  mini timer, plus a dimmed menu bar icon while off), *Shortcuts* (a
-  recordable global hotkey, ⌃⌥⌘S by default), *Advanced* (default
-  duration, per-mode default durations, display sleep, pause while the
-  screen is locked, battery options — dormant with no battery — and
-  end-of-session sound), and *Updates* (the current version, update status,
-  and a Check for Updates button). Every setting ships with a sensible default already
-  selected and persists between launches; on an existing install the
-  window simply shows your current values.
+  System Settings-style **sidebar window** (v2.7) with search across
+  every setting, grouped cards, and a persistent **live preview** of
+  both the pill and the full mini timer: *General* (mini timer form —
+  Pill or Full timer, launch at login, activate at launch, **start a
+  mode at login**, activate on left-click, mini timer on start, Idle
+  keep-monitor-awake, reset mini-timer position, restore defaults),
+  *Appearance* (the six themes as swatches, **mini timer size**
+  Small/Medium/Large, **menu bar countdown on/off**, dimmed menu bar
+  icon while off), *Shortcuts* (a recordable global hotkey, ⌃⌥⌘S by
+  default, plus the URL scheme), *Advanced* (default duration,
+  per-mode default durations, **Break grace period** with optional
+  repeating nudge chime, display sleep, pause while the screen is
+  locked, battery options with an adjustable **low-battery threshold**
+  — dormant with no battery — end-of-session sound and optional
+  **session-end notifications**), and *Updates* (current version,
+  update status, **automatic update checks on/off**, Check for
+  Updates, and the Developed by StarterDev credit). Every setting
+  ships with a sensible default already selected and persists between
+  launches; on an existing install the window simply shows your
+  current values, and the v2.7 additions default to the previous
+  behaviour.
 - **One-click updates** (v2.5) — StayAwake checks a small public
   version feed at launch and on demand (**Check for Updates…** in
   the menu, or Settings → Updates). Install downloads the new

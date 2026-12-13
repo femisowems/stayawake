@@ -13,6 +13,6 @@ sed '/^\/\/ MARK: - Main/,$d' main.swift > .tests-main.swift
 trap 'rm -f .tests-main.swift stayawake-tests' EXIT
 
 swiftc -parse-as-library -O -o stayawake-tests .tests-main.swift tests.swift \
-    -framework Cocoa -framework Carbon -framework IOKit -framework ServiceManagement
+    -framework Cocoa -framework Carbon -framework IOKit -framework ServiceManagement -framework UserNotifications
 
 ./stayawake-tests

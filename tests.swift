@@ -1,4 +1,4 @@
-// StayAwake logic tests (v2.6.2).
+// StayAwake logic tests (v2.7.0).
 //
 // Built only by run-tests.sh, which CI runs before the app
 // build: bash run-tests.sh (it strips the app entry from
@@ -497,6 +497,151 @@ struct StayAwakeTests {
         menuNudge.nudgeResolved()
         check("menu: nudge answer returns to pill",
               !menuNudge.isExpanded)
+
+        // Settings sidebar catalog (v2.7): every setting from
+        // the old five tabs is still present, ids are unique,
+        // and the seven quick wins are in the inventory.
+        let catalogIDs = settingsCatalog.map(\.id)
+        checkEqual("settings: catalog ids unique",
+                   Set(catalogIDs).count, catalogIDs.count)
+        let oldTabSettings = [
+            "miniTimerForm", "launchAtLogin", "activateAtLaunch",
+            "activateOnLeftClick", "showPanelOnStart",
+            "idleKeepScreenAwake", "theme", "dimIconWhenOff",
+            "hotkey", "urlScheme", "defaultDuration",
+            "seriousDefault", "idleDefault", "breakDefault",
+            "allowDisplaySleep", "pauseOnLock", "offOnBattery",
+            "lowBatteryGuard", "chimeOnEnd", "updates",
+        ]
+        check("settings: old five-tab inventory complete",
+              oldTabSettings.allSatisfy { catalogIDs.contains($0) })
+        let quickWins = [
+            "startModeAtLogin", "menuBarCountdown", "breakGrace",
+            "nudgeRepeat", "lowBatteryThreshold", "autoUpdateChecks",
+            "sessionEndNotifications", "miniTimerSize",
+            "resetPanelPosition", "restoreDefaults",
+        ]
+        check("settings: quick wins + proposals in catalog",
+              quickWins.allSatisfy { catalogIDs.contains($0) })
+        checkEqual("settings: sections in sidebar order",
+                   SettingsSection.allCases.map(\.title),
+                   ["General", "Appearance", "Shortcuts", "Advanced", "Updates"])
+        check("settings: every section has settings",
+              SettingsSection.allCases.allSatisfy { section in
+                  settingsCatalog.contains { $0.section == section }
+              })
+
+        // Search: "battery" surfaces the battery settings,
+        // multi-word queries narrow, empty matches everything,
+        // nonsense matches nothing.
+        let batteryHits = settingsSearchResults(query: "battery").map(\.id)
+        check("search: battery finds guard + threshold + unplug",
+              batteryHits.contains("lowBatteryGuard")
+                  && batteryHits.contains("lowBatteryThreshold")
+                  && batteryHits.contains("offOnBattery"))
+        checkEqual("search: battery only in Advanced",
+                   settingsSectionsMatching(query: "battery"), [.advanced])
+        checkEqual("search: empty query matches all",
+                   settingsSearchResults(query: "").count, settingsCatalog.count)
+        checkEqual("search: whitespace query matches all",
+                   settingsSearchResults(query: "  ").count, settingsCatalog.count)
+        check("search: multi-word narrows",
+              settingsSearchResults(query: "break grace").map(\.id) == ["breakGrace"])
+        check("search: case-insensitive",
+              settingsSearchResults(query: "BATTERY").count == batteryHits.count)
+        check("search: nonsense matches nothing",
+              settingsSearchResults(query: "zzzzqq").isEmpty)
+        check("search: section title matches",
+              settingsSectionsMatching(query: "appearance") == [.appearance])
+
+        // Restore defaults value set = fresh-install behaviour.
+        let factory = settingsFactoryDefaults
+        check("defaults: form pill, size medium, theme Midnight Teal",
+              factory.miniTimerForm == .pill
+                  && factory.miniTimerSize == .medium
+                  && factory.themeName == "Midnight Teal")
+        check("defaults: hotkey is ⌃⌥⌘S",
+              factory.hotkeyKeyCode == 1 && factory.hotkeyModifiers == 6400)
+        check("defaults: durations indefinite + mode factories",
+              factory.defaultMinutes == 0
+                  && factory.seriousDefaultMinutes == 240
+                  && factory.idleDefaultMinutes == 480
+                  && factory.breakDefaultMinutes == 15)
+        check("defaults: quick wins preserve prior behaviour",
+              factory.startModeAtLogin == nil
+                  && factory.menuBarCountdown
+                  && factory.breakGraceMinutes == 2
+                  && !factory.nudgeRepeatChime
+                  && factory.lowBatteryThreshold == 20
+                  && factory.autoUpdateChecks
+                  && !factory.sessionEndNotifications)
+        check("defaults: toggles match fresh install",
+              !factory.allowDisplaySleep && !factory.offOnBattery
+                  && factory.lowBatteryGuard && !factory.activateAtLaunch
+                  && !factory.activateOnLeftClick && factory.showPanelOnStart
+                  && factory.dimIconWhenOff && !factory.pauseOnLock
+                  && factory.chimeOnEnd && factory.idleKeepScreenAwake)
+
+        // Reset position: cleared anchor resolves to nil and
+        // the default anchor is the top-right inset corner.
+        check("reset: cleared anchor resolves nil",
+              resolvedPanelAnchor(storedX: nil, storedY: nil) == nil)
+        checkEqual("reset: default anchor top-right inset",
+                   defaultPanelAnchor(visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 900)),
+                   NSPoint(x: 1424, y: 884))
+
+        // Quick-win resolutions.
+        checkEqual("size: stored small", resolvedMiniTimerSize(fromStored: "small"), .small)
+        checkEqual("size: missing is medium", resolvedMiniTimerSize(fromStored: nil), .medium)
+        checkEqual("size: junk is medium", resolvedMiniTimerSize(fromStored: "huge"), .medium)
+        checkEqual("size: medium pill is original",
+                   MiniTimerSize.medium.pillSize, NSSize(width: 232, height: 44))
+        checkEqual("size: medium card is original",
+                   MiniTimerSize.medium.cardSize, NSSize(width: 320, height: 188))
+        check("size: small < medium < large",
+              MiniTimerSize.small.cardSize.width < MiniTimerSize.medium.cardSize.width
+                  && MiniTimerSize.medium.cardSize.width < MiniTimerSize.large.cardSize.width)
+        checkEqual("login mode: stored idle",
+                   resolvedStartModeAtLogin(fromStored: "idle"), .idle)
+        check("login mode: empty is none",
+              resolvedStartModeAtLogin(fromStored: "") == nil)
+        check("login mode: junk is none",
+              resolvedStartModeAtLogin(fromStored: "party") == nil)
+        checkEqual("launch: mode supersedes plain activate",
+                   launchSessionDecision(startMode: .serious, activateAtLaunch: true),
+                   LaunchSessionDecision(mode: .serious, plainActivate: false))
+        checkEqual("launch: no mode keeps plain activate",
+                   launchSessionDecision(startMode: nil, activateAtLaunch: true),
+                   LaunchSessionDecision(mode: nil, plainActivate: true))
+        checkEqual("launch: nothing set starts nothing",
+                   launchSessionDecision(startMode: nil, activateAtLaunch: false),
+                   LaunchSessionDecision(mode: nil, plainActivate: false))
+        checkEqual("countdown: on with glyph",
+                   menuBarCountdownTitle(showCountdown: true, hasImage: true,
+                                         countdownText: "24:59"), "24:59")
+        checkEqual("countdown: off is glyph only",
+                   menuBarCountdownTitle(showCountdown: false, hasImage: true,
+                                         countdownText: "24:59"), "")
+        checkEqual("countdown: off without glyph keeps coffee",
+                   menuBarCountdownTitle(showCountdown: false, hasImage: false,
+                                         countdownText: "24:59"), "☕")
+        checkEqual("grace: stored 5", resolvedBreakGraceMinutes(stored: 5), 5)
+        checkEqual("grace: missing is 2", resolvedBreakGraceMinutes(stored: nil), 2)
+        checkEqual("grace: invalid is 2", resolvedBreakGraceMinutes(stored: 3), 2)
+        check("nudge repeat: fires at 30s when on",
+              shouldRepeatNudgeChime(enabled: true, secondsSinceLastChime: 30))
+        check("nudge repeat: quiet before 30s",
+              !shouldRepeatNudgeChime(enabled: true, secondsSinceLastChime: 29))
+        check("nudge repeat: off never fires",
+              !shouldRepeatNudgeChime(enabled: false, secondsSinceLastChime: 600))
+        checkEqual("threshold: missing is 20",
+                   resolvedLowBatteryThreshold(stored: nil), 20)
+        checkEqual("threshold: clamps low",
+                   resolvedLowBatteryThreshold(stored: 5), 10)
+        checkEqual("threshold: clamps high",
+                   resolvedLowBatteryThreshold(stored: 90), 50)
+        checkEqual("threshold: stored kept",
+                   resolvedLowBatteryThreshold(stored: 35), 35)
 
         print("—")
         if failedChecks == 0 {
