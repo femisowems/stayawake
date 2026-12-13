@@ -3374,7 +3374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             heading.frame = NSRect(x: 16, y: 12, width: 408, height: 18)
             heading.autoresizingMask = [.width]
             g.addSubview(heading)
-            settingsGroups.append(SettingsGroup(
+            self.settingsGroups.append(SettingsGroup(
                 view: g, section: section, itemIDs: itemIDs, height: height))
             return g
         }
