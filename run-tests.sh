@@ -10,9 +10,18 @@ set -e
 cd "$(dirname "$0")"
 
 sed '/^\/\/ MARK: - Main/,$d' main.swift > .tests-main.swift
-trap 'rm -f .tests-main.swift stayawake-tests' EXIT
+trap 'rm -f .tests-main.swift stayawake-tests .tests-build.log .tests-run.log' EXIT
 
-swiftc -parse-as-library -O -o stayawake-tests .tests-main.swift tests.swift \
-    -framework Cocoa -framework Carbon -framework IOKit -framework ServiceManagement
+if ! swiftc -parse-as-library -O -o stayawake-tests .tests-main.swift tests.swift \
+    -framework Cocoa -framework Carbon -framework IOKit -framework ServiceManagement -framework UserNotifications 2> .tests-build.log; then
+  cat .tests-build.log
+  while IFS= read -r line; do echo "::error::$line"; done < .tests-build.log
+  exit 1
+fi
 
-./stayawake-tests
+if ! ./stayawake-tests > .tests-run.log 2>&1; then
+  cat .tests-run.log
+  grep -E "FAIL|error" .tests-run.log | while IFS= read -r line; do echo "::error::$line"; done
+  exit 1
+fi
+cat .tests-run.log

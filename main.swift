@@ -36,13 +36,15 @@
 //     Amber Dusk, Frosted Glass, High Contrast) in a Theme submenu,
 //     persisted in UserDefaults
 //   - End-of-session chime
-//   - Settings window (v2.4) with four tabs — General, Appearance,
-//     Shortcuts, Advanced — in StayAwake's own layout: theme swatches
-//     with a live mini-timer preview, a recordable global hotkey
-//     (default ⌃⌥⌘S), a default duration, activate-at-launch,
-//     activate-on-left-click, pause-while-locked, and a dimmed menu
-//     bar icon while off. Every setting persists and ships with a
-//     sensible default pre-selected.
+//   - Settings window (v2.7 sidebar redesign, Variation A):
+//     System Settings-style sidebar (General, Appearance,
+//     Shortcuts, Advanced, Updates) with search across every
+//     setting, grouped cards, and a persistent live preview of
+//     both the pill and the full mini timer. Theme swatches, a
+//     recordable global hotkey (default ⌃⌥⌘S), per-mode default
+//     durations, reset mini-timer position, restore defaults,
+//     and a "Developed by StarterDev" credit. Every setting
+//     persists and ships with a sensible default pre-selected.
 //   - One-click updates (v2.5): a public version feed is checked at
 //     launch and on demand (menu item, plus a fifth Settings tab);
 //     Install downloads the new release, verifies its SHA-256, swaps
@@ -58,6 +60,7 @@ import Carbon
 import IOKit.pwr_mgt
 import IOKit.ps
 import ServiceManagement
+import UserNotifications
 
 // MARK: Pure helpers (shared with tests.swift)
 
@@ -391,6 +394,277 @@ func contextMenuCheckedForm(isExpanded: Bool) -> MiniTimerForm {
     isExpanded ? .full : .pill
 }
 
+// MARK: Settings sidebar (v2.7, pure helpers)
+
+/// Settings sections in sidebar order (Variation A). The same
+/// five areas the old five-tab window had — this is a redesign,
+/// not a behaviour change, so every control keeps its wiring.
+enum SettingsSection: String, CaseIterable, Equatable {
+    case general, appearance, shortcuts, advanced, updates
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .appearance: return "Appearance"
+        case .shortcuts: return "Shortcuts"
+        case .advanced: return "Advanced"
+        case .updates: return "Updates"
+        }
+    }
+    var symbolName: String {
+        switch self {
+        case .general: return "gearshape"
+        case .appearance: return "paintpalette"
+        case .shortcuts: return "command"
+        case .advanced: return "slider.horizontal.3"
+        case .updates: return "arrow.down.circle"
+        }
+    }
+}
+
+/// One searchable setting: a stable id, its section, the label
+/// shown in the window, and extra search words. The catalog is
+/// the inventory the sidebar search filters, and the tests pin
+/// it against the old five tabs so nothing is lost in the
+/// redesign.
+struct SettingsCatalogItem: Equatable {
+    let id: String
+    let section: SettingsSection
+    let title: String
+    let keywords: String
+}
+
+let settingsCatalog: [SettingsCatalogItem] = [
+    .init(id: "miniTimerForm", section: .general,
+          title: "Mini timer form", keywords: "pill full timer capsule"),
+    .init(id: "showPanelOnStart", section: .general,
+          title: "Show the mini timer when a session starts",
+          keywords: "panel floating visible"),
+    .init(id: "idleKeepScreenAwake", section: .general,
+          title: "Idle: keep the monitor awake",
+          keywords: "idle display screen download monitor"),
+    .init(id: "launchAtLogin", section: .general,
+          title: "Launch at login", keywords: "startup login boot open"),
+    .init(id: "activateAtLaunch", section: .general,
+          title: "Activate at launch", keywords: "startup start session"),
+    .init(id: "activateOnLeftClick", section: .general,
+          title: "Activate on left-click",
+          keywords: "click menu bar toggle"),
+    .init(id: "startModeAtLogin", section: .general,
+          title: "Start a mode at login",
+          keywords: "login startup mode serious idle break launch"),
+    .init(id: "resetPanelPosition", section: .general,
+          title: "Reset mini-timer position",
+          keywords: "reset position drag anchor corner move"),
+    .init(id: "restoreDefaults", section: .general,
+          title: "Restore defaults",
+          keywords: "reset factory defaults preferences"),
+    .init(id: "theme", section: .appearance,
+          title: "Mini timer theme",
+          keywords: "theme colour color swatch midnight teal graphite daylight amber dusk frosted glass high contrast"),
+    .init(id: "miniTimerSize", section: .appearance,
+          title: "Mini timer size",
+          keywords: "size small medium large pill card scale"),
+    .init(id: "menuBarCountdown", section: .appearance,
+          title: "Show countdown in menu bar",
+          keywords: "menu bar countdown timer text glyph"),
+    .init(id: "dimIconWhenOff", section: .appearance,
+          title: "Dim the menu bar icon while StayAwake is off",
+          keywords: "dim icon menu bar"),
+    .init(id: "hotkey", section: .shortcuts,
+          title: "Activate/deactivate StayAwake shortcut",
+          keywords: "hotkey keyboard shortcut record global"),
+    .init(id: "urlScheme", section: .shortcuts,
+          title: "URL scheme automation",
+          keywords: "url stayawake shortcuts raycast alfred script"),
+    .init(id: "defaultDuration", section: .advanced,
+          title: "Default duration",
+          keywords: "duration minutes hours indefinite"),
+    .init(id: "seriousDefault", section: .advanced,
+          title: "Serious default duration",
+          keywords: "serious mode duration"),
+    .init(id: "idleDefault", section: .advanced,
+          title: "Idle default duration",
+          keywords: "idle mode duration"),
+    .init(id: "breakDefault", section: .advanced,
+          title: "Break default duration",
+          keywords: "break mode duration"),
+    .init(id: "breakGrace", section: .advanced,
+          title: "Break grace period",
+          keywords: "break grace nudge minutes wait"),
+    .init(id: "nudgeRepeat", section: .advanced,
+          title: "Repeat break nudge chime",
+          keywords: "break nudge repeat chime sound"),
+    .init(id: "allowDisplaySleep", section: .advanced,
+          title: "Allow display to sleep while awake",
+          keywords: "display screen sleep dark no-mode"),
+    .init(id: "pauseOnLock", section: .advanced,
+          title: "Pause while the screen is locked",
+          keywords: "lock screen pause"),
+    .init(id: "offOnBattery", section: .advanced,
+          title: "Deactivate when switching to battery",
+          keywords: "battery unplug power laptop"),
+    .init(id: "lowBatteryGuard", section: .advanced,
+          title: "Stop at low battery",
+          keywords: "battery low guard percent laptop threshold"),
+    .init(id: "lowBatteryThreshold", section: .advanced,
+          title: "Low-battery threshold",
+          keywords: "battery threshold percent slider guard laptop"),
+    .init(id: "chimeOnEnd", section: .advanced,
+          title: "Play a sound when a session ends",
+          keywords: "chime sound end session"),
+    .init(id: "sessionEndNotifications", section: .advanced,
+          title: "Notify when a session ends",
+          keywords: "notification notify alert session end break"),
+    .init(id: "autoUpdateChecks", section: .updates,
+          title: "Check for updates automatically",
+          keywords: "automatic update check launch"),
+    .init(id: "updates", section: .updates,
+          title: "Check for Updates",
+          keywords: "update version upgrade install"),
+]
+
+/// Search filter: every whitespace-separated word in the query
+/// must appear in the item's title, section title, or keywords
+/// (case-insensitive). An empty query matches everything, so
+/// clearing the search field restores the full window.
+func settingsSearchResults(query: String) -> [SettingsCatalogItem] {
+    let words = query.lowercased()
+        .split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard !words.isEmpty else { return settingsCatalog }
+    return settingsCatalog.filter { item in
+        let haystack = "\(item.title) \(item.section.title) \(item.keywords)"
+            .lowercased()
+        return words.allSatisfy { haystack.contains($0) }
+    }
+}
+
+/// Sections that have at least one setting matching the query,
+/// in sidebar order.
+func settingsSectionsMatching(query: String) -> [SettingsSection] {
+    let matched = Set(settingsSearchResults(query: query).map(\.section))
+    return SettingsSection.allCases.filter { matched.contains($0) }
+}
+
+/// Factory defaults for "Restore defaults" — the values a fresh
+/// install starts with, already selected. Restoring assigns
+/// these through the same properties (and therefore the same
+/// UserDefaults keys) the controls use.
+struct SettingsFactoryDefaults: Equatable {
+    let allowDisplaySleep = false
+    let offOnBattery = false
+    let lowBatteryGuard = true
+    let activateAtLaunch = false
+    let activateOnLeftClick = false
+    let showPanelOnStart = true
+    let defaultMinutes = 0
+    let dimIconWhenOff = true
+    let pauseOnLock = false
+    let chimeOnEnd = true
+    let hotkeyKeyCode = 1        // S
+    let hotkeyModifiers = 6400   // ⌃⌥⌘
+    let idleKeepScreenAwake = true
+    let seriousDefaultMinutes = StayAwakeMode.serious.factoryDefaultMinutes
+    let idleDefaultMinutes = StayAwakeMode.idle.factoryDefaultMinutes
+    let breakDefaultMinutes = StayAwakeMode.breakMode.factoryDefaultMinutes
+    let startModeAtLogin: StayAwakeMode? = nil
+    let menuBarCountdown = true
+    let breakGraceMinutes = 2
+    let nudgeRepeatChime = false
+    let lowBatteryThreshold = 20
+    let autoUpdateChecks = true
+    let sessionEndNotifications = false
+    let miniTimerSize = MiniTimerSize.medium
+    let themeName = panelThemeNames[0]
+    let miniTimerForm = MiniTimerForm.pill
+    let lastMode = StayAwakeMode.serious
+}
+
+let settingsFactoryDefaults = SettingsFactoryDefaults()
+
+// MARK: Quick-win settings (v2.7, pure helpers)
+
+/// Mini timer size: Medium is the pre-2.7 pill/card size;
+/// Small/Large scale both forms (and their fonts) around it.
+enum MiniTimerSize: String, CaseIterable, Equatable {
+    case small, medium, large
+    var title: String {
+        switch self {
+        case .small: return "Small"
+        case .medium: return "Medium"
+        case .large: return "Large"
+        }
+    }
+    var scale: CGFloat {
+        switch self {
+        case .small: return 0.85
+        case .medium: return 1.0
+        case .large: return 1.18
+        }
+    }
+    var pillSize: NSSize {
+        NSSize(width: 232 * scale, height: 44 * scale)
+    }
+    var cardSize: NSSize {
+        NSSize(width: 320 * scale, height: 188 * scale)
+    }
+}
+
+func resolvedMiniTimerSize(fromStored value: String?) -> MiniTimerSize {
+    value.flatMap { MiniTimerSize(rawValue: $0) } ?? .medium
+}
+
+/// Start-a-mode-at-login choice; missing/unrecognised means
+/// None, preserving pre-2.7 launch behaviour.
+func resolvedStartModeAtLogin(fromStored value: String?) -> StayAwakeMode? {
+    value.flatMap { StayAwakeMode(rawValue: $0) }
+}
+
+/// What launching the app should start: a chosen mode-at-login
+/// supersedes the older plain Activate at launch; with no mode
+/// chosen, Activate at launch behaves exactly as before.
+struct LaunchSessionDecision: Equatable {
+    let mode: StayAwakeMode?
+    let plainActivate: Bool
+}
+
+func launchSessionDecision(startMode: StayAwakeMode?,
+                           activateAtLaunch: Bool) -> LaunchSessionDecision {
+    LaunchSessionDecision(mode: startMode,
+                          plainActivate: startMode == nil && activateAtLaunch)
+}
+
+/// Menu bar title with the countdown toggle: off leaves the
+/// glyph only (or the coffee fallback when no glyph resolved).
+func menuBarCountdownTitle(showCountdown: Bool, hasImage: Bool,
+                           countdownText: String) -> String {
+    if showCountdown {
+        return hasImage ? countdownText : "☕ " + countdownText
+    }
+    return hasImage ? "" : "☕"
+}
+
+/// Break grace choices in minutes; anything else stored means
+/// the pre-2.7 hardcoded 2 minutes.
+let breakGraceChoices = [1, 2, 5, 10]
+func resolvedBreakGraceMinutes(stored: Int?) -> Int {
+    guard let stored, breakGraceChoices.contains(stored) else { return 2 }
+    return stored
+}
+
+/// Nudge chime repeat: every 30 seconds through the grace
+/// period, only when the repeat toggle is on.
+func shouldRepeatNudgeChime(enabled: Bool, secondsSinceLastChime: Int) -> Bool {
+    enabled && secondsSinceLastChime >= 30
+}
+
+/// Low-battery threshold slider range; stored values clamp
+/// into it, missing means the pre-2.7 hardcoded 20%.
+func resolvedLowBatteryThreshold(stored: Int?) -> Int {
+    guard let stored else { return 20 }
+    return min(50, max(10, stored))
+}
+
 // MARK: Panel drag + position (v2.6.2, pure helpers)
 
 /// Movement (points) before a press on the pill/card counts as
@@ -416,6 +690,14 @@ func resolvedPanelAnchor(storedX: Double?, storedY: Double?) -> NSPoint? {
     guard let storedX, let storedY, storedX.isFinite, storedY.isFinite
     else { return nil }
     return NSPoint(x: storedX, y: storedY)
+}
+
+/// Default panel position: the top-right anchor (16pt inset)
+/// of a screen's visible frame — where the pill/card starts on
+/// a fresh install, and where "Reset mini-timer position"
+/// puts it back.
+func defaultPanelAnchor(visibleFrame: NSRect) -> NSPoint {
+    NSPoint(x: visibleFrame.maxX - 16, y: visibleFrame.maxY - 16)
 }
 
 /// Clamp a panel frame fully inside one of the visible screen
@@ -535,7 +817,44 @@ final class PassThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation {
+/// Top-down coordinates for the Settings content/preview panes
+/// and grouped cards, so rows stack in reading order.
+class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Settings window root: reports layout passes (window resize)
+/// so the sidebar/content/preview columns can be re-framed.
+final class SettingsRootView: NSView {
+    var onLayout: (() -> Void)?
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+}
+
+/// A grouped card in the Settings content pane. Draws with
+/// dynamic system colours so light/dark appearance follows the
+/// system without restyling; search matches get an accent ring.
+final class SettingsGroupView: FlippedView {
+    var highlighted = false { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        NSColor.controlBackgroundColor.setFill()
+        path.fill()
+        if highlighted {
+            NSColor.controlAccentColor.setStroke()
+            path.lineWidth = 1.5
+        } else {
+            NSColor.separatorColor.setStroke()
+            path.lineWidth = 1
+        }
+        path.stroke()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     // MARK: State
     private var statusItem: NSStatusItem!
     private var assertionID: IOPMAssertionID = 0
@@ -599,6 +918,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var chimeOnEnd = true {
         didSet { UserDefaults.standard.set(chimeOnEnd, forKey: "chimeOnEnd") }
     }
+    // Quick-win settings (v2.7) — every default preserves the
+    // pre-2.7 behaviour for existing installs.
+    private var startModeAtLogin: StayAwakeMode? {
+        didSet {
+            UserDefaults.standard.set(startModeAtLogin?.rawValue ?? "",
+                                      forKey: "startModeAtLogin")
+        }
+    }
+    private var menuBarCountdown = true {
+        didSet { UserDefaults.standard.set(menuBarCountdown, forKey: "menuBarCountdown") }
+    }
+    private var breakGraceMinutes = 2 {
+        didSet { UserDefaults.standard.set(breakGraceMinutes, forKey: "breakGraceMinutes") }
+    }
+    private var nudgeRepeatChime = false {
+        didSet { UserDefaults.standard.set(nudgeRepeatChime, forKey: "nudgeRepeatChime") }
+    }
+    private var lowBatteryThreshold = 20 {
+        didSet { UserDefaults.standard.set(lowBatteryThreshold, forKey: "lowBatteryThreshold") }
+    }
+    private var autoUpdateChecks = true {
+        didSet { UserDefaults.standard.set(autoUpdateChecks, forKey: "autoUpdateChecks") }
+    }
+    private var sessionEndNotifications = false {
+        didSet {
+            UserDefaults.standard.set(sessionEndNotifications,
+                                      forKey: "sessionEndNotifications")
+        }
+    }
+    private var lastNudgeChimeAt: Date?
     /// Global hotkey: Carbon key code + Carbon modifier mask.
     /// Default is ⌃⌥⌘S (key code 1, modifiers 4096+2048+256 = 6400).
     /// A key code of -1 means no shortcut is set.
@@ -763,7 +1112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.7.0"
     }
 
     func checkForUpdate(manual: Bool = false) {
@@ -1016,7 +1365,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var settingsOpen = false
     private var aboutOpen = false
     private var modalDepth = 0
-    private var settingsTabView: NSTabView?
+    // Sidebar Settings window (v2.7, Variation A).
+    private var settingsSidebarTable: NSTableView?
+    private var settingsSearchField: NSSearchField?
+    private var settingsContentHeading: NSTextField?
+    private var settingsScrollView: NSScrollView?
+    private var settingsSelectedSection: SettingsSection = .general
+    private var settingsSectionDocuments: [SettingsSection: NSView] = [:]
+    private var settingsSearchDocument: NSView?
+    private var settingsNoResultsLabel: NSTextField?
+    /// One grouped card in the Settings content pane. Search
+    /// reparents matching groups into the search document and
+    /// clearing the search restores them to their sections, so
+    /// the live controls are never duplicated.
+    private struct SettingsGroup {
+        let view: NSView
+        let section: SettingsSection
+        let itemIDs: [String]
+        let height: CGFloat
+    }
+    private var settingsGroups: [SettingsGroup] = []
+    private var settingsWindowWasShown = false
+    private var previewPillBG: NSView?
+    private var previewPillLabel: NSTextField?
+    private var previewFormCaption: NSTextField?
+    private var settingsSidebarView: NSView?
+    private var settingsContentView: NSView?
+    private var settingsPreviewView: NSView?
+    private var settingsDividerViews: [NSView] = []
+    private var settingsSuppressSidebarSelection = false
     private var modeStartItems: [StayAwakeMode: NSMenuItem] = [:]
     private var modeDurationItems: [(mode: StayAwakeMode, minutes: Int, item: NSMenuItem)] = []
     private var appAdd15Item: NSMenuItem?
@@ -1038,7 +1415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var genIdleScreenBox: NSButton?
     private var miniTimerFormPopup: NSPopUpButton?
     private var modeDefaultPopups: [NSPopUpButton] = []
-    private var advCaptionLabel: NSTextField?
+    private var batteryCaptionLabel: NSTextField?
     private var advDurationPopup: NSPopUpButton?
     private var advDisplaySleepBox: NSButton?
     private var advPauseLockBox: NSButton?
@@ -1046,6 +1423,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private var advLowBatteryBox: NSButton?
     private var advChimeBox: NSButton?
     private var updatesStatusLabel: NSTextField?
+    private var startModePopup: NSPopUpButton?
+    private var menuBarCountdownBox: NSButton?
+    private var miniTimerSizeControl: NSSegmentedControl?
+    private var breakGracePopup: NSPopUpButton?
+    private var nudgeRepeatBox: NSButton?
+    private var lowBatterySlider: NSSlider?
+    private var lowBatteryValueLabel: NSTextField?
+    private var autoUpdateBox: NSButton?
+    private var notifyBox: NSButton?
+    private var notifyCaptionLabel: NSTextField?
     private var appDimIconBox: NSButton?
     private var swatchButtons: [NSButton] = []
     private var previewBG: NSView?
@@ -1095,8 +1482,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         }
     }
     private var pillText = "☕ StayAwake"
-    private let pillSize = NSSize(width: 232, height: 44)
-    private let cardSize = NSSize(width: 320, height: 188)
+    /// Mini timer size (v2.7): Medium is the original size;
+    /// changing it rescales a visible panel in place (same
+    /// top-right anchor, clamped on screen) and the Settings
+    /// preview.
+    private var miniTimerSize = MiniTimerSize.medium {
+        didSet {
+            guard oldValue != miniTimerSize else { return }
+            UserDefaults.standard.set(miniTimerSize.rawValue,
+                                      forKey: "miniTimerSize")
+            if panel != nil { setPanelExpanded(formState.isExpanded) }
+            stylePreview()
+        }
+    }
+    private var pillSize: NSSize { miniTimerSize.pillSize }
+    private var cardSize: NSSize { miniTimerSize.cardSize }
     /// Dragged position (v2.6.2): the panel's top-right anchor,
     /// persisted across form switches, sessions and relaunches.
     /// Nil until the panel first shows (saved anchor or the
@@ -1166,6 +1566,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // stored values mean Pill (see resolvedMiniTimerForm(fromStored:)).
         miniTimerForm = resolvedMiniTimerForm(
             fromStored: defaults.string(forKey: miniTimerFormDefaultsKey))
+        // Quick-win settings (v2.7): defaults preserve current
+        // behaviour, so only override when actually stored.
+        startModeAtLogin = resolvedStartModeAtLogin(
+            fromStored: defaults.string(forKey: "startModeAtLogin"))
+        if defaults.object(forKey: "menuBarCountdown") != nil {
+            menuBarCountdown = defaults.bool(forKey: "menuBarCountdown")
+        }
+        breakGraceMinutes = resolvedBreakGraceMinutes(
+            stored: defaults.object(forKey: "breakGraceMinutes") as? Int)
+        nudgeRepeatChime = defaults.bool(forKey: "nudgeRepeatChime")
+        lowBatteryThreshold = resolvedLowBatteryThreshold(
+            stored: defaults.object(forKey: "lowBatteryThreshold") as? Int)
+        if defaults.object(forKey: "autoUpdateChecks") != nil {
+            autoUpdateChecks = defaults.bool(forKey: "autoUpdateChecks")
+        }
+        sessionEndNotifications = defaults.bool(forKey: "sessionEndNotifications")
+        miniTimerSize = resolvedMiniTimerSize(
+            fromStored: defaults.string(forKey: "miniTimerSize"))
         // Dragged panel position (v2.6.2): restored when stored;
         // clamped into a visible screen when the panel shows, so
         // a display change can never strand it off-screen.
@@ -1207,13 +1625,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // scoped to the session — activate() starts it and
         // deactivate() stops it — so an idle, off StayAwake no
         // longer wakes the run loop twice a second for nothing.
-        if activateAtLaunch {
+        // Start a mode at login (v2.7) supersedes plain
+        // Activate at launch when a mode is chosen.
+        let launchDecision = launchSessionDecision(
+            startMode: startModeAtLogin, activateAtLaunch: activateAtLaunch)
+        if let mode = launchDecision.mode {
+            activate(mode: mode)
+        } else if launchDecision.plainActivate {
             activate(minutes: defaultMinutes)
         }
-        // Silent update check shortly after launch (v2.5); the
-        // prompt itself is suppressed while snoozed or dismissed.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            self?.checkForUpdate()
+        // Silent update check shortly after launch (v2.5),
+        // unless automatic checks are off (v2.7); the prompt
+        // itself is suppressed while snoozed or dismissed.
+        if autoUpdateChecks {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                self?.checkForUpdate()
+            }
         }
     }
 
@@ -1398,6 +1825,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         updateUI()
     }
 
+    /// Session-end / Break-nudge notification (v2.7), only when
+    /// the toggle is on. Authorization is requested when the
+    /// toggle is first enabled (see notifyToggled); posting
+    /// without it is a silent no-op in macOS, never a crash.
+    private func postSessionNotification(title: String, body: String) {
+        guard sessionEndNotifications else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let request = UNNotificationRequest(
+            identifier: "stayawake-session-\(UUID().uuidString)",
+            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     private func tick() {
         guard isActive else { return }
         tickCount += 1
@@ -1408,14 +1850,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                 // grace period; no response means deactivate so
                 // the Mac may sleep instead of staying awake.
                 let past = Int(Date().timeIntervalSince(deadline))
-                switch breakPhase(secondsPastDeadline: past) {
+                switch breakPhase(secondsPastDeadline: past,
+                                  graceSeconds: breakGraceMinutes * 60) {
                 case .running:
                     break
                 case .nudging:
                     if !breakNudging {
                         breakNudging = true
-                        breakGraceDeadline = deadline.addingTimeInterval(TimeInterval(breakGraceSeconds))
+                        breakGraceDeadline = deadline.addingTimeInterval(
+                            TimeInterval(breakGraceMinutes * 60))
                         if chimeOnEnd { NSSound(named: NSSound.Name("Glass"))?.play() }
+                        lastNudgeChimeAt = Date()
+                        postSessionNotification(
+                            title: "Break over",
+                            body: "Back from your break? StayAwake lets the Mac sleep if there's no response.")
                         formState.nudgeStarted()
                         showPanel()
                         buildMenu()
@@ -1425,7 +1873,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                     deactivate()
                     return
                 }
+                // Repeat the nudge chime every 30s through the
+                // grace period when that toggle is on (v2.7).
+                if breakNudging, chimeOnEnd, let last = lastNudgeChimeAt,
+                   shouldRepeatNudgeChime(
+                       enabled: nudgeRepeatChime,
+                       secondsSinceLastChime: Int(Date().timeIntervalSince(last))) {
+                    NSSound(named: NSSound.Name("Glass"))?.play()
+                    lastNudgeChimeAt = Date()
+                }
             } else {
+                postSessionNotification(
+                    title: "StayAwake session ended",
+                    body: currentMode.map { "Your \($0.title) session has finished." }
+                        ?? "Your timed session has finished.")
                 deactivate(chime: chimeOnEnd)
                 return
             }
@@ -1437,7 +1898,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                 deactivate()
                 return
             }
-            if lowBatteryGuard && onBattery, let percent, percent <= 20 {
+            if lowBatteryGuard && onBattery, let percent, percent <= lowBatteryThreshold {
                 deactivate()
                 return
             }
@@ -1484,7 +1945,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     // MARK: Floating mini timer panel (the "always on top" part)
     private func makePanelIfNeeded() {
         guard panel == nil else { return }
-        let rect = NSRect(x: 0, y: 0, width: 320, height: 188)
+        let rect = NSRect(origin: .zero, size: cardSize)
         let p = NSPanel(contentRect: rect,
                         styleMask: [.nonactivatingPanel, .borderless],
                         backing: .buffered,
@@ -1620,6 +2081,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         setPanelExpanded(formState.isExpanded)
     }
 
+    /// Lay out the card contents for the current mini timer
+    /// size (v2.7): every frame and font scales proportionally
+    /// from the Medium (320×188) layout, so Small/Large keep
+    /// the same proportions and the anchor/clamp logic in
+    /// setPanelExpanded stays correct at each size.
+    private func layoutPanelContents() {
+        let k = miniTimerSize.scale
+        func scaled(_ x: CGFloat, _ y: CGFloat,
+                    _ w: CGFloat, _ h: CGFloat) -> NSRect {
+            NSRect(x: x * k, y: y * k, width: w * k, height: h * k)
+        }
+        titleLabel?.frame = scaled(16, 156, 220, 20)
+        titleLabel?.font = .systemFont(ofSize: 13 * k, weight: .semibold)
+        timeLabel?.frame = scaled(16, 108, 288, 42)
+        timeLabel?.font = .monospacedDigitSystemFont(ofSize: 30 * k, weight: .bold)
+        statusLabel?.frame = scaled(16, 90, 288, 16)
+        statusLabel?.font = .systemFont(ofSize: 12 * k)
+        endLabel?.frame = scaled(16, 48, 288, 16)
+        endLabel?.font = .systemFont(ofSize: 12 * k)
+        progressTrack?.frame = scaled(16, 70, 288, 10)
+        progressTrack?.layer?.cornerRadius = 5 * k
+        progressFill?.layer?.cornerRadius = 5 * k
+        if let track = progressTrack, let fill = progressFill {
+            let fraction = track.frame.width > 0
+                ? fill.frame.width / track.frame.width : 0
+            fill.frame = NSRect(x: 0, y: 0,
+                                width: track.frame.width * fraction,
+                                height: track.frame.height)
+        }
+        for (button, x) in zip(panelButtons, [16.0, 168.0, 240.0]) {
+            button.frame = scaled(CGFloat(x), 12, 64, 26)
+        }
+        collapseButton?.frame = scaled(276, 152, 28, 24)
+    }
+
     /// Repaint the whole panel from the current theme.
     private func applyTheme() {
         let theme = currentTheme
@@ -1640,7 +2136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             button.attributedTitle = NSAttributedString(
                 string: title,
                 attributes: [.foregroundColor: theme.buttonText,
-                             .font: NSFont.systemFont(ofSize: 13)])
+                             .font: NSFont.systemFont(ofSize: 13 * miniTimerSize.scale)])
             button.contentTintColor = theme.buttonText
         }
         if let collapse = collapseButton {
@@ -1648,10 +2144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             collapse.attributedTitle = NSAttributedString(
                 string: "⌄",
                 attributes: [.foregroundColor: theme.buttonText,
-                             .font: NSFont.systemFont(ofSize: 14, weight: .semibold)])
+                             .font: NSFont.systemFont(ofSize: 14 * miniTimerSize.scale, weight: .semibold)])
             collapse.contentTintColor = theme.buttonText
         }
-        panelView?.layer?.cornerRadius = panelExpanded ? 14 : pillSize.height / 2
+        panelView?.layer?.cornerRadius = panelExpanded ? 14 * miniTimerSize.scale : pillSize.height / 2
         paintPill()
     }
 
@@ -1670,11 +2166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         let text = NSMutableAttributedString(
             string: "● ",
             attributes: [.foregroundColor: dotColor,
-                         .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+                         .font: NSFont.systemFont(ofSize: 13 * miniTimerSize.scale, weight: .semibold)])
         text.append(NSAttributedString(
             string: pillText,
             attributes: [.foregroundColor: theme.primaryText,
-                         .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)]))
+                         .font: NSFont.monospacedDigitSystemFont(ofSize: 14 * miniTimerSize.scale, weight: .semibold)]))
         pill.attributedTitle = text
     }
 
@@ -1706,6 +2202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // keep the stored anchor in step with what's on screen.
         panelAnchor = NSPoint(x: frame.maxX, y: frame.maxY)
         panelView.frame = NSRect(origin: .zero, size: size)
+        layoutPanelContents()
         pillButton?.isHidden = expanded
         for view in [titleLabel, timeLabel, statusLabel, endLabel, progressTrack] as [NSView?] {
             view?.isHidden = !expanded
@@ -1853,7 +2350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     private func setProgress(_ fraction: Double) {
         guard let fill = progressFill, let track = progressTrack else { return }
         let clamped = min(1, max(0, fraction))
-        fill.frame = NSRect(x: 0, y: 0, width: track.frame.width * CGFloat(clamped), height: 10)
+        fill.frame = NSRect(x: 0, y: 0, width: track.frame.width * CGFloat(clamped), height: track.frame.height)
     }
 
     /// Show the panel in its current form (Settings default,
@@ -1947,10 +2444,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             if let deadline {
                 let frozenAt = lockPausedAt ?? Date()
                 let left = Int(deadline.timeIntervalSince(frozenAt))
-                button.title = button.image == nil ? "☕ " + format(left) : format(left)
+                button.title = menuBarCountdownTitle(showCountdown: menuBarCountdown, hasImage: button.image != nil, countdownText: format(left))
                 if panelVisible { timeLabel?.stringValue = format(left) }
             } else {
-                button.title = button.image == nil ? "☕ ∞" : "∞"
+                button.title = menuBarCountdownTitle(showCountdown: menuBarCountdown, hasImage: button.image != nil, countdownText: "∞")
                 let elapsed = startedAt.map { Int((lockPausedAt ?? Date()).timeIntervalSince($0)) } ?? 0
                 if panelVisible { timeLabel?.stringValue = format(elapsed) }
             }
@@ -1984,7 +2481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         let panelVisible = panel?.isVisible == true
         if breakNudging, let grace = breakGraceDeadline {
             let left = max(0, Int(grace.timeIntervalSinceNow))
-            button.title = button.image == nil ? "☕ Break? " + format(left) : "Break? " + format(left)
+            button.title = menuBarCountdownTitle(showCountdown: menuBarCountdown, hasImage: button.image != nil, countdownText: "Break? " + format(left))
             pillText = "☕ Break over · \(format(left))"
             if panelVisible {
                 titleLabel?.stringValue = "☕ Break over"
@@ -1996,7 +2493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             button.toolTip = "Break over — I'm back, +5 min, or let it sleep"
         } else if let deadline {
             let left = Int(deadline.timeIntervalSinceNow)
-            button.title = button.image == nil ? "☕ " + format(left) : format(left)
+            button.title = menuBarCountdownTitle(showCountdown: menuBarCountdown, hasImage: button.image != nil, countdownText: format(left))
             pillText = "\(modeTitle) · \(format(left))"
             if panelVisible {
                 titleLabel?.stringValue = modeTitle
@@ -2010,7 +2507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             }
             button.toolTip = currentMode.map { "StayAwake \($0.title) is on" } ?? "StayAwake is on"
         } else {
-            button.title = button.image == nil ? "☕ ∞" : "∞"
+            button.title = menuBarCountdownTitle(showCountdown: menuBarCountdown, hasImage: button.image != nil, countdownText: "∞")
             let elapsed = startedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
             pillText = "\(modeTitle) · ∞ \(format(elapsed))"
             if panelVisible {
@@ -2217,7 +2714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             batt.state = offOnBattery ? .on : .off
             menu.addItem(batt)
 
-            let guardItem = NSMenuItem(title: "Stop at 20% battery",
+            let guardItem = NSMenuItem(title: "Stop at \(lowBatteryThreshold)% battery",
                                        action: #selector(toggleLowBatteryGuard), keyEquivalent: "")
             guardItem.target = self
             guardItem.state = lowBatteryGuard ? .on : .off
@@ -2618,7 +3115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         aboutOpen = true
         updateActivationPolicy(activate: true)
         let credits = NSAttributedString(
-            string: "StarterDev",
+            string: "Developed by StarterDev",
             attributes: [.font: NSFont.systemFont(ofSize: 11)])
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
@@ -2667,7 +3164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     }
 
     @objc private func openKeyboardShortcutSettings() {
-        openSettings(selectingTab: "Shortcuts")
+        openSettings(selecting: .shortcuts)
     }
 
     @objc private func reportIssue() {
@@ -2803,7 +3300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         updateUI()
     }
 
-    // MARK: Settings window
+    // MARK: Settings window (v2.7 sidebar, Variation A)
     @objc private func showSettings() {
         openSettings()
     }
@@ -2811,81 +3308,167 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
     /// Opening Settings makes StayAwake a regular app (menu bar
     /// + Dock icon) until the window closes; see
     /// updateActivationPolicy.
-    private func openSettings(selectingTab label: String? = nil) {
+    private func openSettings(selecting section: SettingsSection? = nil) {
         makeSettingsWindowIfNeeded()
+        if let section {
+            clearSettingsSearch()
+            selectSettingsSection(section)
+        }
         refreshSettingsControls()
         settingsOpen = true
         updateActivationPolicy(activate: true)
-        if let label, let tabView = settingsTabView,
-           let index = tabView.tabViewItems.firstIndex(where: { $0.label == label }) {
-            tabView.selectTabViewItem(at: index)
+        if !settingsWindowWasShown {
+            settingsWindowWasShown = true
+            // Centre only when no saved frame exists; afterwards
+            // the autosaved size/position wins.
+            if UserDefaults.standard.string(
+                forKey: "NSWindow Frame StayAwakeSettingsWindow") == nil {
+                settingsWindow?.center()
+            }
         }
-        settingsWindow?.center()
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
     private func makeSettingsWindowIfNeeded() {
         guard settingsWindow == nil else { return }
 
-        func checkbox(_ title: String, _ y: CGFloat, _ action: Selector) -> NSButton {
-            let b = NSButton(checkboxWithTitle: title, target: self, action: action)
-            b.frame = NSRect(x: 24, y: y, width: 410, height: 20)
-            return b
-        }
-        func caption(_ text: String, _ y: CGFloat, _ height: CGFloat = 16) -> NSTextField {
-            let f = NSTextField(wrappingLabelWithString: text)
-            f.frame = NSRect(x: 24, y: y, width: 404, height: height)
-            f.font = .systemFont(ofSize: 11)
-            f.textColor = .secondaryLabelColor
+        // — Small builders shared by every group —
+        func label(_ text: String, size: CGFloat = 13,
+                   weight: NSFont.Weight = .regular,
+                   color: NSColor = .labelColor) -> NSTextField {
+            let f = NSTextField(labelWithString: text)
+            f.font = .systemFont(ofSize: size, weight: weight)
+            f.textColor = color
             return f
         }
-        func tab(_ label: String, _ symbol: String, _ view: NSView) -> NSTabViewItem {
-            let item = NSTabViewItem(identifier: label)
-            item.label = label
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-            view.frame = NSRect(x: 0, y: 0, width: 452, height: 300)
-            view.autoresizingMask = [.width, .height]
-            item.view = view
-            return item
+        func caption(_ text: String) -> NSTextField {
+            let f = NSTextField(wrappingLabelWithString: text)
+            f.font = .systemFont(ofSize: 11)
+            f.textColor = .secondaryLabelColor
+            f.autoresizingMask = [.width]
+            return f
+        }
+        func checkbox(_ title: String, _ action: Selector) -> NSButton {
+            let b = NSButton(checkboxWithTitle: title, target: self, action: action)
+            b.autoresizingMask = [.width]
+            b.setAccessibilityLabel(title)
+            return b
+        }
+        func popup(_ titles: [String], _ action: Selector,
+                   accessibility: String) -> NSPopUpButton {
+            let p = NSPopUpButton(frame: .zero, pullsDown: false)
+            for title in titles { p.addItem(withTitle: title) }
+            p.target = self
+            p.action = action
+            p.autoresizingMask = [.minXMargin]
+            p.setAccessibilityLabel(accessibility)
+            return p
+        }
+        /// A grouped card: heading at the top, rows below it.
+        /// Registered for search; heights are fixed per group so
+        /// stacking (section or search results) is exact.
+        func group(_ section: SettingsSection, _ title: String,
+                   _ itemIDs: [String], _ height: CGFloat) -> SettingsGroupView {
+            let g = SettingsGroupView(frame: NSRect(x: 16, y: 0, width: 440, height: height))
+            let heading = label(title, size: 13, weight: .semibold)
+            heading.frame = NSRect(x: 16, y: 12, width: 408, height: 18)
+            heading.autoresizingMask = [.width]
+            g.addSubview(heading)
+            self.settingsGroups.append(SettingsGroup(
+                view: g, section: section, itemIDs: itemIDs, height: height))
+            return g
+        }
+        func checkRow(_ g: NSView, _ box: NSButton, _ y: CGFloat) {
+            box.frame = NSRect(x: 16, y: y, width: 408, height: 20)
+            g.addSubview(box)
+        }
+        func captionRow(_ g: NSView, _ text: String, _ y: CGFloat,
+                        _ height: CGFloat) -> NSTextField {
+            let c = caption(text)
+            c.frame = NSRect(x: 16, y: y, width: 408, height: height)
+            g.addSubview(c)
+            return c
+        }
+        func popupRow(_ g: NSView, _ title: String,
+                      _ control: NSPopUpButton, _ y: CGFloat) {
+            let l = label(title)
+            l.frame = NSRect(x: 16, y: y + 4, width: 210, height: 18)
+            g.addSubview(l)
+            control.frame = NSRect(x: 234, y: y, width: 190, height: 26)
+            g.addSubview(control)
         }
 
         // — General —
-        let general = NSView()
-        // Mini-timer form default (v2.6.1): which form a session
-        // starts in; applies live to a visible panel.
-        let formLabel = NSTextField(labelWithString: "Mini timer form:")
-        formLabel.frame = NSRect(x: 24, y: 266, width: 150, height: 18)
-        general.addSubview(formLabel)
-        let formPopup = NSPopUpButton(frame: NSRect(x: 180, y: 262, width: 190, height: 26),
-                                      pullsDown: false)
-        for form in MiniTimerForm.allCases { formPopup.addItem(withTitle: form.title) }
-        formPopup.target = self
-        formPopup.action = #selector(miniTimerFormPopupChanged)
-        general.addSubview(formPopup)
+        let miniTimerGroup = group(.general, "Mini Timer",
+            ["miniTimerForm", "showPanelOnStart", "idleKeepScreenAwake"], 176)
+        let formPopup = popup(MiniTimerForm.allCases.map(\.title),
+                              #selector(miniTimerFormPopupChanged),
+                              accessibility: "Mini timer form")
+        popupRow(miniTimerGroup, "Mini timer form:", formPopup, 40)
         miniTimerFormPopup = formPopup
-        genLaunchLoginBox = checkbox("Launch at login", 232, #selector(toggleLaunchAtLogin))
-        genActivateAtLaunchBox = checkbox("Activate at launch", 202, #selector(genActivateAtLaunchToggled(_:)))
-        genLeftClickBox = checkbox("Activate on left-click", 172, #selector(genLeftClickToggled(_:)))
-        genShowPanelBox = checkbox("Show the mini timer when a session starts", 112, #selector(genShowPanelToggled(_:)))
-        genIdleScreenBox = checkbox("Idle: keep the monitor awake", 76, #selector(genIdleScreenToggled(_:)))
-        general.addSubview(genLaunchLoginBox!)
-        general.addSubview(genActivateAtLaunchBox!)
-        general.addSubview(genLeftClickBox!)
-        general.addSubview(caption("With left-click activation on, a right-click (or Control-click) opens the menu instead.", 142, 26))
-        general.addSubview(genShowPanelBox!)
-        general.addSubview(genIdleScreenBox!)
-        general.addSubview(caption("Idle holds the monitor awake through long downloads and jobs. Turn this off to let the screen sleep while the Mac keeps working.", 30, 40))
+        genShowPanelBox = checkbox("Show the mini timer when a session starts",
+                                   #selector(genShowPanelToggled(_:)))
+        checkRow(miniTimerGroup, genShowPanelBox!, 74)
+        genIdleScreenBox = checkbox("Idle: keep the monitor awake",
+                                    #selector(genIdleScreenToggled(_:)))
+        checkRow(miniTimerGroup, genIdleScreenBox!, 102)
+        _ = captionRow(miniTimerGroup,
+            "Idle holds the monitor awake through long downloads and jobs. Turn this off to let the screen sleep while the Mac keeps working.",
+            128, 36)
+
+        let startupGroup = group(.general, "Startup",
+            ["launchAtLogin", "activateAtLaunch", "activateOnLeftClick",
+             "startModeAtLogin"], 238)
+        genLaunchLoginBox = checkbox("Launch at login", #selector(toggleLaunchAtLogin))
+        checkRow(startupGroup, genLaunchLoginBox!, 40)
+        genActivateAtLaunchBox = checkbox("Activate at launch",
+                                          #selector(genActivateAtLaunchToggled(_:)))
+        checkRow(startupGroup, genActivateAtLaunchBox!, 68)
+        genLeftClickBox = checkbox("Activate on left-click",
+                                   #selector(genLeftClickToggled(_:)))
+        checkRow(startupGroup, genLeftClickBox!, 96)
+        _ = captionRow(startupGroup,
+            "With left-click activation on, a right-click (or Control-click) opens the menu instead.",
+            122, 28)
+        let startMode = popup(["None"] + StayAwakeMode.allCases.map(\.title),
+                              #selector(startModePopupChanged),
+                              accessibility: "Start a mode at login")
+        popupRow(startupGroup, "Start a mode at login:", startMode, 156)
+        startModePopup = startMode
+        _ = captionRow(startupGroup,
+            "Starts that mode at its default duration when StayAwake launches. When a mode is chosen it supersedes Activate at launch.",
+            188, 36)
+
+        let resetGroup = group(.general, "Reset",
+            ["resetPanelPosition", "restoreDefaults"], 184)
+        let resetPosition = NSButton(title: "Reset Mini-Timer Position",
+                                     target: self,
+                                     action: #selector(resetPanelPositionClicked))
+        resetPosition.bezelStyle = .rounded
+        resetPosition.frame = NSRect(x: 16, y: 40, width: 240, height: 28)
+        resetPosition.setAccessibilityLabel("Reset mini-timer position")
+        resetGroup.addSubview(resetPosition)
+        _ = captionRow(resetGroup,
+            "Moves the pill/mini timer back to the top-right corner, wherever it was dragged.",
+            72, 28)
+        let restore = NSButton(title: "Restore Defaults…",
+                               target: self,
+                               action: #selector(restoreDefaultsClicked))
+        restore.bezelStyle = .rounded
+        restore.contentTintColor = .systemRed
+        restore.frame = NSRect(x: 16, y: 108, width: 240, height: 28)
+        restore.setAccessibilityLabel("Restore defaults")
+        resetGroup.addSubview(restore)
+        _ = captionRow(resetGroup,
+            "Resets every preference — theme, hotkey, form, durations — to the factory defaults. Asks first.",
+            140, 32)
 
         // — Appearance —
-        let appearance = NSView()
-        let themeLabel = NSTextField(labelWithString: "Mini timer theme:")
-        themeLabel.frame = NSRect(x: 24, y: 266, width: 300, height: 18)
-        themeLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        appearance.addSubview(themeLabel)
+        let themeGroup = group(.appearance, "Theme", ["theme"], 124)
         swatchButtons = []
         for (i, theme) in themes.enumerated() {
-            let b = NSButton(title: theme.name, target: self, action: #selector(swatchClicked(_:)))
-            b.frame = NSRect(x: 24 + CGFloat(i % 3) * 140, y: i < 3 ? 228 : 190, width: 132, height: 32)
+            let b = NSButton(title: theme.name, target: self,
+                             action: #selector(swatchClicked(_:)))
             b.setButtonType(.pushOnPushOff)
             b.bezelStyle = .rounded
             b.bezelColor = theme.background
@@ -2894,47 +3477,312 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
                 attributes: [.foregroundColor: theme.primaryText,
                              .font: NSFont.systemFont(ofSize: 12)])
             b.tag = i
+            b.setAccessibilityLabel("\(theme.name) theme")
             swatchButtons.append(b)
-            appearance.addSubview(b)
+            themeGroup.addSubview(b)
         }
-        let bg = NSView(frame: NSRect(x: 66, y: 40, width: 320, height: 132))
+
+        let sizeGroup = group(.appearance, "Mini Timer Size",
+                              ["miniTimerSize"], 112)
+        let sizeControl = NSSegmentedControl(
+            labels: MiniTimerSize.allCases.map(\.title),
+            trackingMode: .selectOne, target: self,
+            action: #selector(miniTimerSizeChanged))
+        sizeControl.frame = NSRect(x: 16, y: 40, width: 300, height: 28)
+        sizeControl.setAccessibilityLabel("Mini timer size")
+        sizeGroup.addSubview(sizeControl)
+        miniTimerSizeControl = sizeControl
+        _ = captionRow(sizeGroup,
+            "Scales the pill and the full mini timer. Medium is the original size; the preview shows the change.",
+            74, 28)
+
+        let menuBarGroup = group(.appearance, "Menu Bar",
+                                 ["menuBarCountdown", "dimIconWhenOff"], 108)
+        menuBarCountdownBox = checkbox("Show countdown in menu bar",
+                                       #selector(menuBarCountdownToggled(_:)))
+        checkRow(menuBarGroup, menuBarCountdownBox!, 40)
+        appDimIconBox = checkbox("Dim the menu bar icon while StayAwake is off",
+                                 #selector(appDimIconToggled(_:)))
+        checkRow(menuBarGroup, appDimIconBox!, 68)
+
+        // — Shortcuts —
+        let shortcutGroup = group(.shortcuts, "Global Shortcut",
+                                  ["hotkey"], 140)
+        let scLabel = label("Activate/deactivate StayAwake:")
+        scLabel.frame = NSRect(x: 16, y: 40, width: 300, height: 18)
+        shortcutGroup.addSubview(scLabel)
+        let rec = NSButton(title: "Record Shortcut", target: self,
+                           action: #selector(recordShortcutClicked))
+        rec.frame = NSRect(x: 16, y: 66, width: 200, height: 30)
+        rec.bezelStyle = .rounded
+        rec.setAccessibilityLabel("Record global shortcut")
+        shortcutGroup.addSubview(rec)
+        shortcutButton = rec
+        let clear = NSButton(title: "Clear", target: self,
+                             action: #selector(clearShortcutClicked))
+        clear.frame = NSRect(x: 224, y: 66, width: 80, height: 30)
+        clear.bezelStyle = .rounded
+        clear.setAccessibilityLabel("Clear global shortcut")
+        shortcutGroup.addSubview(clear)
+        _ = captionRow(shortcutGroup,
+            "Recommended: ⌃⌥⌘S — already set as the default. Click Record, then type the new shortcut (Esc cancels).",
+            104, 28)
+
+        let automationGroup = group(.shortcuts, "Automation",
+                                    ["urlScheme"], 124)
+        _ = captionRow(automationGroup,
+            "StayAwake also answers to URLs, so Apple Shortcuts, scripts, Raycast, and Alfred can drive it: stayawake://activate?mode=serious&minutes=240, stayawake://activate?mode=idle, stayawake://activate?minutes=30, stayawake://deactivate, stayawake://toggle.",
+            40, 72)
+
+        // — Advanced —
+        let durationsGroup = group(.advanced, "Durations",
+            ["defaultDuration", "seriousDefault", "idleDefault", "breakDefault"], 226)
+        let durPopup = popup(durationChoices.map { $0.0 },
+                             #selector(durationPopupChanged),
+                             accessibility: "Default duration")
+        popupRow(durationsGroup, "Default duration:", durPopup, 40)
+        advDurationPopup = durPopup
+        modeDefaultPopups = []
+        for (index, mode) in StayAwakeMode.allCases.enumerated() {
+            let modePopup = popup(mode.durations.map { modeDurationTitle($0) },
+                                  #selector(modeDefaultPopupChanged(_:)),
+                                  accessibility: "\(mode.title) default duration")
+            modePopup.tag = index
+            popupRow(durationsGroup, "\(mode.title) default:",
+                     modePopup, CGFloat(74 + index * 34))
+            modeDefaultPopups.append(modePopup)
+        }
+        _ = captionRow(durationsGroup,
+            "The default duration is what the hotkey, left-click activation, and Activate at launch use. Mode defaults are what a tile tap starts.",
+            180, 36)
+
+        let breakGroup = group(.advanced, "Break",
+                               ["breakGrace", "nudgeRepeat"], 148)
+        let gracePopup = popup(breakGraceChoices.map {
+                                   $0 == 1 ? "1 minute" : "\($0) minutes" },
+                               #selector(breakGracePopupChanged),
+                               accessibility: "Break grace period")
+        popupRow(breakGroup, "Grace period:", gracePopup, 40)
+        breakGracePopup = gracePopup
+        nudgeRepeatBox = checkbox("Repeat the nudge chime every 30 seconds",
+                                  #selector(nudgeRepeatToggled(_:)))
+        checkRow(breakGroup, nudgeRepeatBox!, 74)
+        _ = captionRow(breakGroup,
+            "When a break ends, StayAwake nudges and holds the Mac for the grace period; no response lets it sleep.",
+            102, 36)
+
+        let behaviourGroup = group(.advanced, "Session Behaviour",
+            ["allowDisplaySleep", "pauseOnLock", "chimeOnEnd",
+             "sessionEndNotifications"], 196)
+        advDisplaySleepBox = checkbox(
+            "Allow display to sleep while awake (no-mode sessions)",
+            #selector(advDisplaySleepToggled(_:)))
+        checkRow(behaviourGroup, advDisplaySleepBox!, 40)
+        advPauseLockBox = checkbox("Pause while the screen is locked",
+                                   #selector(advPauseLockToggled(_:)))
+        checkRow(behaviourGroup, advPauseLockBox!, 68)
+        advChimeBox = checkbox("Play a sound when a session ends",
+                               #selector(advChimeToggled(_:)))
+        checkRow(behaviourGroup, advChimeBox!, 96)
+        notifyBox = checkbox("Notify when a session ends",
+                             #selector(notifyToggled(_:)))
+        checkRow(behaviourGroup, notifyBox!, 124)
+        notifyCaptionLabel = captionRow(behaviourGroup,
+            "Posts a macOS notification when a timed session expires and when the Break nudge fires. Independent of the chime.",
+            150, 36)
+
+        let batteryGroup = group(.advanced, "Battery",
+            ["offOnBattery", "lowBatteryGuard", "lowBatteryThreshold"], 196)
+        advOffBatteryBox = checkbox("Deactivate when switching to battery",
+                                    #selector(advOffBatteryToggled(_:)))
+        checkRow(batteryGroup, advOffBatteryBox!, 40)
+        advLowBatteryBox = checkbox("Stop at low battery",
+                                    #selector(advLowBatteryToggled(_:)))
+        checkRow(batteryGroup, advLowBatteryBox!, 68)
+        let thresholdLabel = label("Low-battery threshold:")
+        thresholdLabel.frame = NSRect(x: 16, y: 100, width: 190, height: 18)
+        batteryGroup.addSubview(thresholdLabel)
+        let slider = NSSlider(value: 20, minValue: 10, maxValue: 50,
+                              target: self,
+                              action: #selector(lowBatteryThresholdChanged))
+        slider.frame = NSRect(x: 212, y: 96, width: 150, height: 24)
+        slider.numberOfTickMarks = 5
+        slider.allowsTickMarkValuesOnly = false
+        slider.setAccessibilityLabel("Low-battery threshold percent")
+        batteryGroup.addSubview(slider)
+        lowBatterySlider = slider
+        let thresholdValue = label("20%", weight: .semibold)
+        thresholdValue.frame = NSRect(x: 370, y: 100, width: 54, height: 18)
+        thresholdValue.alignment = .right
+        thresholdValue.autoresizingMask = [.minXMargin]
+        batteryGroup.addSubview(thresholdValue)
+        lowBatteryValueLabel = thresholdValue
+        batteryCaptionLabel = captionRow(batteryGroup,
+            "The session ends automatically at the threshold while discharging, so an unattended laptop never drains itself flat.",
+            130, 36)
+
+        // — Updates —
+        let updatesGroup = group(.updates, "Updates",
+                                 ["autoUpdateChecks", "updates"], 212)
+        autoUpdateBox = checkbox("Check for updates automatically",
+                                 #selector(autoUpdateToggled(_:)))
+        checkRow(updatesGroup, autoUpdateBox!, 40)
+        let updStatus = NSTextField(wrappingLabelWithString: updateStatusText)
+        updStatus.frame = NSRect(x: 16, y: 68, width: 408, height: 36)
+        updStatus.font = .systemFont(ofSize: 12)
+        updStatus.autoresizingMask = [.width]
+        updatesGroup.addSubview(updStatus)
+        updatesStatusLabel = updStatus
+        let updButton = NSButton(title: "Check for Updates…", target: self,
+                                 action: #selector(updateCheckClicked))
+        updButton.frame = NSRect(x: 16, y: 110, width: 180, height: 30)
+        updButton.bezelStyle = .rounded
+        updButton.setAccessibilityLabel("Check for updates now")
+        updatesGroup.addSubview(updButton)
+        _ = captionRow(updatesGroup,
+            "StayAwake checks a small public version feed — the only network request it ever makes, and it sends nothing about you or your Mac. Downloads are verified against the feed's SHA-256 checksum before they install. Manual checks work even with automatic checks off.",
+            148, 52)
+
+        let aboutGroup = group(.updates, "About", ["updates"], 140)
+        let aboutVersion = label("StayAwake \(currentVersion)",
+                                 size: 13, weight: .bold)
+        aboutVersion.frame = NSRect(x: 16, y: 40, width: 408, height: 20)
+        aboutVersion.autoresizingMask = [.width]
+        aboutGroup.addSubview(aboutVersion)
+        let credit = label("Developed by StarterDev", weight: .semibold)
+        credit.frame = NSRect(x: 16, y: 64, width: 408, height: 18)
+        credit.autoresizingMask = [.width]
+        aboutGroup.addSubview(credit)
+        _ = captionRow(aboutGroup,
+            "Private by design — no data collected, no settings synced, no analytics.",
+            88, 28)
+
+        // — Section documents (scroll content per section) —
+        for section in SettingsSection.allCases {
+            settingsSectionDocuments[section] = FlippedView(
+                frame: NSRect(x: 0, y: 0, width: 472, height: 400))
+        }
+        for entry in settingsGroups {
+            settingsSectionDocuments[entry.section]?.addSubview(entry.view)
+        }
+        let searchDocument = FlippedView(frame: NSRect(x: 0, y: 0, width: 472, height: 400))
+        let noResults = label("No settings match your search.",
+                              color: .secondaryLabelColor)
+        noResults.frame = NSRect(x: 16, y: 16, width: 440, height: 20)
+        noResults.autoresizingMask = [.width]
+        noResults.isHidden = true
+        searchDocument.addSubview(noResults)
+        settingsSearchDocument = searchDocument
+        settingsNoResultsLabel = noResults
+
+        // — Window chrome: sidebar | content | preview —
+        let root = SettingsRootView(frame: NSRect(x: 0, y: 0, width: 1020, height: 640))
+        root.onLayout = { [weak self] in self?.layoutSettingsWindow() }
+
+        let sidebar = NSVisualEffectView(frame: .zero)
+        sidebar.material = .sidebar
+        sidebar.blendingMode = .behindWindow
+        sidebar.state = .active
+        root.addSubview(sidebar)
+        settingsSidebarView = sidebar
+
+        let search = NSSearchField(frame: .zero)
+        search.placeholderString = "Search settings"
+        search.delegate = self
+        search.setAccessibilityLabel("Search settings")
+        sidebar.addSubview(search)
+        settingsSearchField = search
+
+        let table = NSTableView(frame: .zero)
+        table.style = .sourceList
+        table.headerView = nil
+        table.rowHeight = 34
+        table.selectionHighlightStyle = .sourceList
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("section"))
+        column.width = 180
+        table.addTableColumn(column)
+        table.dataSource = self
+        table.delegate = self
+        table.setAccessibilityLabel("Settings sections")
+        let tableScroll = NSScrollView(frame: .zero)
+        tableScroll.documentView = table
+        tableScroll.hasVerticalScroller = false
+        tableScroll.drawsBackground = false
+        sidebar.addSubview(tableScroll)
+        settingsSidebarTable = table
+
+        let footerVersion = label("StayAwake \(currentVersion)", size: 11,
+                                  color: .secondaryLabelColor)
+        footerVersion.tag = 1
+        sidebar.addSubview(footerVersion)
+        let footerCredit = label("Developed by StarterDev", size: 11,
+                                 weight: .semibold, color: .secondaryLabelColor)
+        footerCredit.tag = 2
+        sidebar.addSubview(footerCredit)
+
+        let content = FlippedView(frame: .zero)
+        root.addSubview(content)
+        settingsContentView = content
+        let heading = label(SettingsSection.general.title, size: 20, weight: .bold)
+        heading.setAccessibilityRole(.staticText)
+        content.addSubview(heading)
+        settingsContentHeading = heading
+        let scroll = NSScrollView(frame: .zero)
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.autohidesScrollers = true
+        content.addSubview(scroll)
+        settingsScrollView = scroll
+
+        let preview = FlippedView(frame: .zero)
+        preview.setAccessibilityLabel("Mini timer preview")
+        root.addSubview(preview)
+        settingsPreviewView = preview
+        let previewHeading = label("Preview", size: 13, weight: .semibold)
+        previewHeading.frame = NSRect(x: 16, y: 16, width: 272, height: 18)
+        preview.addSubview(previewHeading)
+
+        // Pill preview (both forms always shown; the starting
+        // form gets the accent ring in stylePreview).
+        let pillBG = NSView(frame: .zero)
+        pillBG.wantsLayer = true
+        pillBG.layer?.masksToBounds = true
+        preview.addSubview(pillBG)
+        previewPillBG = pillBG
+        let pillLabel = NSTextField(labelWithString: "● ☕ StayAwake · 24:59")
+        pillLabel.alignment = .center
+        pillBG.addSubview(pillLabel)
+        previewPillLabel = pillLabel
+
+        // Full-card preview (the pre-2.7 Appearance preview,
+        // now persistent beside every section).
+        let bg = NSView(frame: .zero)
         bg.wantsLayer = true
-        bg.layer?.cornerRadius = 12
+        bg.layer?.cornerRadius = 14
         bg.layer?.masksToBounds = true
         let pTitle = NSTextField(labelWithString: "☕ StayAwake")
-        pTitle.frame = NSRect(x: 16, y: 102, width: 220, height: 18)
-        pTitle.font = .systemFont(ofSize: 13, weight: .semibold)
         bg.addSubview(pTitle)
         let pTime = NSTextField(labelWithString: "24:59")
-        pTime.frame = NSRect(x: 16, y: 68, width: 220, height: 32)
-        pTime.font = .monospacedDigitSystemFont(ofSize: 24, weight: .bold)
         bg.addSubview(pTime)
         let pStatus = NSTextField(labelWithString: "ON — holding screen awake")
-        pStatus.frame = NSRect(x: 16, y: 52, width: 280, height: 14)
-        pStatus.font = .systemFont(ofSize: 11)
         bg.addSubview(pStatus)
-        let pTrack = NSView(frame: NSRect(x: 16, y: 36, width: 288, height: 8))
+        let pTrack = NSView(frame: .zero)
         pTrack.wantsLayer = true
-        pTrack.layer?.cornerRadius = 4
-        let pFill = NSView(frame: NSRect(x: 0, y: 0, width: 170, height: 8))
+        let pFill = NSView(frame: .zero)
         pFill.wantsLayer = true
-        pFill.layer?.cornerRadius = 4
         pTrack.addSubview(pFill)
         bg.addSubview(pTrack)
         var pills: [(NSView, NSTextField)] = []
-        for (title, x, w) in [("Hide", 16.0, 64.0), ("+15 min", 168.0, 64.0), ("Stop", 240.0, 64.0)] {
-            let pill = NSView(frame: NSRect(x: x, y: 8, width: w, height: 22))
+        for title in ["Hide", "+15 min", "Stop"] {
+            let pill = NSView(frame: .zero)
             pill.wantsLayer = true
-            pill.layer?.cornerRadius = 6
             let lab = NSTextField(labelWithString: title)
-            lab.frame = NSRect(x: 0, y: 3, width: w, height: 16)
             lab.alignment = .center
-            lab.font = .systemFont(ofSize: 11)
             pill.addSubview(lab)
             bg.addSubview(pill)
             pills.append((pill, lab))
         }
-        appearance.addSubview(bg)
+        preview.addSubview(bg)
         previewBG = bg
         previewTitle = pTitle
         previewTime = pTime
@@ -2942,103 +3790,293 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         previewTrack = pTrack
         previewFill = pFill
         previewPills = pills
-        appDimIconBox = checkbox("Dim the menu bar icon while StayAwake is off", 10, #selector(appDimIconToggled(_:)))
-        appearance.addSubview(appDimIconBox!)
 
-        // — Shortcuts —
-        let shortcuts = NSView()
-        let scLabel = NSTextField(labelWithString: "Activate/deactivate StayAwake:")
-        scLabel.frame = NSRect(x: 24, y: 232, width: 300, height: 18)
-        shortcuts.addSubview(scLabel)
-        let rec = NSButton(title: "Record Shortcut", target: self, action: #selector(recordShortcutClicked))
-        rec.frame = NSRect(x: 24, y: 192, width: 200, height: 30)
-        rec.bezelStyle = .rounded
-        shortcuts.addSubview(rec)
-        shortcutButton = rec
-        let clear = NSButton(title: "Clear", target: self, action: #selector(clearShortcutClicked))
-        clear.frame = NSRect(x: 232, y: 192, width: 70, height: 30)
-        clear.bezelStyle = .rounded
-        shortcuts.addSubview(clear)
-        shortcuts.addSubview(caption("Recommended: ⌃⌥⌘S — already set as the default.", 158))
-        shortcuts.addSubview(caption("StayAwake also answers to URLs, so Apple Shortcuts, scripts, Raycast, and Alfred can drive it: stayawake://activate?mode=serious&minutes=240, stayawake://activate?mode=idle, stayawake://activate?minutes=30, stayawake://deactivate, stayawake://toggle.", 84, 56))
+        let formCaption = caption("")
+        preview.addSubview(formCaption)
+        previewFormCaption = formCaption
+        let previewNote = caption(
+            "Drag the pill or mini timer anywhere; right-click either form to switch between Pill and Mini Timer.")
+        preview.addSubview(previewNote)
+        previewNote.tag = 3
 
-        // — Advanced —
-        let advanced = NSView()
-        let durLabel = NSTextField(labelWithString: "Default duration:")
-        durLabel.frame = NSRect(x: 24, y: 266, width: 150, height: 18)
-        advanced.addSubview(durLabel)
-        let popup = NSPopUpButton(frame: NSRect(x: 180, y: 262, width: 190, height: 26), pullsDown: false)
-        for (title, _) in durationChoices { popup.addItem(withTitle: title) }
-        popup.target = self
-        popup.action = #selector(durationPopupChanged)
-        advanced.addSubview(popup)
-        advDurationPopup = popup
-        // Per-mode defaults (v2.6): what a tile tap, and a mode
-        // URL with no minutes, start with.
-        modeDefaultPopups = []
-        for (index, mode) in StayAwakeMode.allCases.enumerated() {
-            let y = CGFloat(234 - index * 28)
-            let label = NSTextField(labelWithString: "\(mode.title) default:")
-            label.frame = NSRect(x: 24, y: y + 4, width: 150, height: 18)
-            advanced.addSubview(label)
-            let modePopup = NSPopUpButton(frame: NSRect(x: 180, y: y, width: 190, height: 26), pullsDown: false)
-            for minutes in mode.durations {
-                modePopup.addItem(withTitle: minutes == 0 ? "Indefinitely"
-                    : (minutes % 60 == 0 ? "\(minutes / 60) hours" : "\(minutes) minutes"))
-            }
-            modePopup.tag = index
-            modePopup.target = self
-            modePopup.action = #selector(modeDefaultPopupChanged(_:))
-            advanced.addSubview(modePopup)
-            modeDefaultPopups.append(modePopup)
+        for _ in 0..<2 {
+            let divider = NSBox(frame: .zero)
+            divider.boxType = .separator
+            root.addSubview(divider)
+            settingsDividerViews.append(divider)
         }
-        advDisplaySleepBox = checkbox("Allow display to sleep while awake (no-mode sessions)", 146, #selector(advDisplaySleepToggled(_:)))
-        advPauseLockBox = checkbox("Pause while the screen is locked", 122, #selector(advPauseLockToggled(_:)))
-        advOffBatteryBox = checkbox("Deactivate when switching to battery", 98, #selector(advOffBatteryToggled(_:)))
-        advLowBatteryBox = checkbox("Stop at 20% battery", 74, #selector(advLowBatteryToggled(_:)))
-        advChimeBox = checkbox("Play a sound when a session ends", 50, #selector(advChimeToggled(_:)))
-        advanced.addSubview(advDisplaySleepBox!)
-        advanced.addSubview(advPauseLockBox!)
-        advanced.addSubview(advOffBatteryBox!)
-        advanced.addSubview(advLowBatteryBox!)
-        advanced.addSubview(advChimeBox!)
-        let advCaption = caption("The default duration is what the hotkey, left-click activation, and Activate at launch use.", 8, 36)
-        advanced.addSubview(advCaption)
-        advCaptionLabel = advCaption
 
-        // — Updates —
-        let updates = NSView()
-        let updVersion = NSTextField(labelWithString: "StayAwake \(currentVersion)")
-        updVersion.frame = NSRect(x: 24, y: 248, width: 404, height: 20)
-        updVersion.font = .systemFont(ofSize: 13, weight: .bold)
-        updates.addSubview(updVersion)
-        let updStatus = NSTextField(wrappingLabelWithString: updateStatusText)
-        updStatus.frame = NSRect(x: 24, y: 198, width: 404, height: 42)
-        updStatus.font = .systemFont(ofSize: 12)
-        updates.addSubview(updStatus)
-        updatesStatusLabel = updStatus
-        let updButton = NSButton(title: "Check for Updates…", target: self, action: #selector(updateCheckClicked))
-        updButton.frame = NSRect(x: 24, y: 158, width: 180, height: 30)
-        updButton.bezelStyle = .rounded
-        updates.addSubview(updButton)
-        updates.addSubview(caption("StayAwake checks a small public version feed — the only network request it ever makes, and it sends nothing about you or your Mac. Downloads are verified against the feed's SHA-256 checksum before they install.", 92, 56))
-
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
-                         styleMask: [.titled, .closable, .miniaturizable],
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 640),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
         w.title = "StayAwake Settings"
+        w.minSize = NSSize(width: 920, height: 560)
         w.isReleasedWhenClosed = false
         w.delegate = self
-        let tabView = NSTabView(frame: NSRect(x: 0, y: 0, width: 480, height: 360))
-        tabView.autoresizingMask = [.width, .height]
-        tabView.addTabViewItem(tab("General", "gearshape", general))
-        tabView.addTabViewItem(tab("Appearance", "paintpalette", appearance))
-        tabView.addTabViewItem(tab("Shortcuts", "command", shortcuts))
-        tabView.addTabViewItem(tab("Advanced", "slider.horizontal.3", advanced))
-        tabView.addTabViewItem(tab("Updates", "arrow.down.circle", updates))
-        w.contentView = tabView
-        settingsTabView = tabView
+        w.contentView = root
+        _ = w.setFrameAutosaveName("StayAwakeSettingsWindow")
         settingsWindow = w
+
+        selectSettingsSection(.general)
+        layoutSettingsWindow()
+    }
+
+    /// Frame the three columns and stack the visible document's
+    /// groups. Runs on window resize and whenever search or the
+    /// selected section changes which groups are showing.
+    private func layoutSettingsWindow() {
+        guard let window = settingsWindow,
+              let root = window.contentView,
+              let sidebar = settingsSidebarView,
+              let content = settingsContentView,
+              let preview = settingsPreviewView,
+              let scroll = settingsScrollView else { return }
+        let width = root.bounds.width
+        let height = root.bounds.height
+        let sidebarWidth: CGFloat = 212
+        let previewWidth: CGFloat = 304
+        let contentWidth = max(360, width - sidebarWidth - previewWidth)
+
+        sidebar.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: height)
+        settingsSearchField?.frame = NSRect(
+            x: 12, y: height - 48, width: sidebarWidth - 24, height: 28)
+        if let tableScroll = settingsSidebarTable?.enclosingScrollView {
+            tableScroll.frame = NSRect(
+                x: 8, y: 64, width: sidebarWidth - 16, height: height - 124)
+        }
+        for subview in sidebar.subviews where subview.tag == 1 || subview.tag == 2 {
+            subview.frame = NSRect(
+                x: 16, y: subview.tag == 1 ? 36 : 16,
+                width: sidebarWidth - 32, height: 16)
+        }
+
+        content.frame = NSRect(x: sidebarWidth, y: 0,
+                               width: contentWidth, height: height)
+        settingsContentHeading?.frame = NSRect(
+            x: 16, y: 16, width: contentWidth - 32, height: 26)
+        scroll.frame = NSRect(x: 0, y: 52, width: contentWidth,
+                              height: height - 52)
+
+        // Stack whichever groups currently live in each document.
+        var documents = Array(settingsSectionDocuments.values)
+        if let searchDocument = settingsSearchDocument {
+            documents.append(searchDocument)
+        }
+        for document in documents {
+            document.setFrameSize(NSSize(width: contentWidth,
+                                         height: document.frame.height))
+            var y: CGFloat = 8
+            for entry in settingsGroups where entry.view.superview === document {
+                entry.view.frame = NSRect(x: 16, y: y,
+                                          width: contentWidth - 32,
+                                          height: entry.height)
+                y += entry.height + 14
+            }
+            if document === settingsSearchDocument,
+               settingsNoResultsLabel?.isHidden == false {
+                y = max(y, 52)
+            }
+            document.setFrameSize(NSSize(width: contentWidth,
+                                         height: max(y + 8, scroll.frame.height)))
+        }
+        // Theme swatches reflow with the group width.
+        if let themeGroup = settingsGroups.first(where: { $0.itemIDs == ["theme"] })?.view {
+            let groupWidth = themeGroup.frame.width
+            let swatchWidth = (groupWidth - 32 - 16) / 3
+            for (i, button) in swatchButtons.enumerated() {
+                button.frame = NSRect(
+                    x: 16 + CGFloat(i % 3) * (swatchWidth + 8),
+                    y: i < 3 ? 40 : 80, width: swatchWidth, height: 32)
+            }
+        }
+
+        preview.frame = NSRect(x: width - previewWidth, y: 0,
+                               width: previewWidth, height: height)
+        layoutSettingsPreview(previewWidth: previewWidth)
+
+        if settingsDividerViews.count == 2 {
+            settingsDividerViews[0].frame = NSRect(
+                x: sidebarWidth, y: 0, width: 1, height: height)
+            settingsDividerViews[1].frame = NSRect(
+                x: width - previewWidth, y: 0, width: 1, height: height)
+        }
+    }
+
+    /// Preview pane geometry: pill above card, both scaled by
+    /// the mini timer size setting (Medium = original size,
+    /// fitted to the pane).
+    private func layoutSettingsPreview(previewWidth: CGFloat) {
+        let scale = miniTimerSize.scale
+        let paneInner = previewWidth - 32
+        let pillWidth = min(paneInner, 232 * scale)
+        let pillHeight = 44 * scale
+        previewPillBG?.frame = NSRect(
+            x: 16 + (paneInner - pillWidth) / 2, y: 48,
+            width: pillWidth, height: pillHeight)
+        previewPillBG?.layer?.cornerRadius = pillHeight / 2
+        previewPillLabel?.frame = NSRect(
+            x: 0, y: (pillHeight - 20 * scale) / 2,
+            width: pillWidth, height: 20 * scale)
+        previewPillLabel?.font = .monospacedDigitSystemFont(
+            ofSize: 14 * scale, weight: .semibold)
+
+        let cardWidth = min(paneInner, 272 * scale)
+        let cardHeight = 150 * (cardWidth / 272)
+        let cardY = 48 + pillHeight + 20
+        let k = cardWidth / 272
+        previewBG?.frame = NSRect(x: 16 + (paneInner - cardWidth) / 2,
+                                  y: cardY, width: cardWidth, height: cardHeight)
+        previewBG?.layer?.cornerRadius = 14 * k
+        previewTitle?.frame = NSRect(x: 16 * k, y: 14 * k, width: 220 * k, height: 18 * k)
+        previewTitle?.font = .systemFont(ofSize: 13 * k, weight: .semibold)
+        previewTime?.frame = NSRect(x: 16 * k, y: 38 * k, width: 220 * k, height: 32 * k)
+        previewTime?.font = .monospacedDigitSystemFont(ofSize: 24 * k, weight: .bold)
+        previewStatus?.frame = NSRect(x: 16 * k, y: 76 * k, width: 240 * k, height: 14 * k)
+        previewStatus?.font = .systemFont(ofSize: 11 * k)
+        previewTrack?.frame = NSRect(x: 16 * k, y: 98 * k, width: 240 * k, height: 8 * k)
+        previewTrack?.layer?.cornerRadius = 4 * k
+        previewFill?.frame = NSRect(x: 0, y: 0, width: 140 * k, height: 8 * k)
+        previewFill?.layer?.cornerRadius = 4 * k
+        for (index, pill) in previewPills.enumerated() {
+            let pillW = 72 * k
+            let x = (16 + CGFloat(index) * 84) * k
+            pill.0.frame = NSRect(x: x, y: 118 * k, width: pillW, height: 22 * k)
+            pill.0.layer?.cornerRadius = 6 * k
+            pill.1.frame = NSRect(x: 0, y: 3 * k, width: pillW, height: 16 * k)
+            pill.1.font = .systemFont(ofSize: 11 * k)
+        }
+        let captionY = cardY + cardHeight + 16
+        previewFormCaption?.frame = NSRect(x: 16, y: captionY,
+                                           width: paneInner, height: 32)
+        if let note = settingsPreviewView?.subviews.first(where: { $0.tag == 3 }) {
+            note.frame = NSRect(x: 16, y: captionY + 40,
+                                width: paneInner, height: 44)
+        }
+    }
+
+    /// Show one section's groups in the content pane.
+    private func selectSettingsSection(_ section: SettingsSection) {
+        settingsSelectedSection = section
+        settingsContentHeading?.stringValue = section.title
+        if let document = settingsSectionDocuments[section] {
+            settingsScrollView?.documentView = document
+        }
+        if let table = settingsSidebarTable,
+           let index = SettingsSection.allCases.firstIndex(of: section),
+           table.selectedRow != index {
+            settingsSuppressSidebarSelection = true
+            table.selectRowIndexes(IndexSet(integer: index),
+                                   byExtendingSelection: false)
+            settingsSuppressSidebarSelection = false
+        }
+        layoutSettingsWindow()
+        settingsScrollView?.contentView.scroll(to: .zero)
+        if let scroll = settingsScrollView {
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    /// Search: matching groups from every section stack in the
+    /// content pane (the live controls move, never duplicate);
+    /// clearing restores each group to its section.
+    private func applySettingsSearch(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearSettingsSearch()
+            return
+        }
+        let matchedIDs = Set(settingsSearchResults(query: trimmed).map(\.id))
+        guard let searchDocument = settingsSearchDocument else { return }
+        var anyMatch = false
+        for entry in settingsGroups {
+            let matches = entry.itemIDs.contains { matchedIDs.contains($0) }
+            (entry.view as? SettingsGroupView)?.highlighted = matches
+            if matches {
+                searchDocument.addSubview(entry.view)
+                anyMatch = true
+            }
+        }
+        settingsNoResultsLabel?.isHidden = anyMatch
+        settingsNoResultsLabel?.stringValue =
+            "No settings match “\(trimmed)”."
+        settingsContentHeading?.stringValue = "Search Results"
+        settingsScrollView?.documentView = searchDocument
+        layoutSettingsWindow()
+        settingsScrollView?.contentView.scroll(to: .zero)
+        if let scroll = settingsScrollView {
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private func clearSettingsSearch() {
+        if settingsSearchField?.stringValue.isEmpty == false {
+            settingsSearchField?.stringValue = ""
+        }
+        for entry in settingsGroups {
+            (entry.view as? SettingsGroupView)?.highlighted = false
+            if let document = settingsSectionDocuments[entry.section] {
+                document.addSubview(entry.view)
+            }
+        }
+        settingsNoResultsLabel?.isHidden = true
+        selectSettingsSection(settingsSelectedSection)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard obj.object as? NSSearchField === settingsSearchField else { return }
+        applySettingsSearch(query: settingsSearchField?.stringValue ?? "")
+    }
+
+    // MARK: Sidebar table
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        SettingsSection.allCases.count
+    }
+
+    func tableView(_ tableView: NSTableView,
+                   viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let section = SettingsSection.allCases[row]
+        let identifier = NSUserInterfaceItemIdentifier("SettingsSectionCell")
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: identifier,
+                                           owner: nil) as? NSTableCellView {
+            cell = reused
+        } else {
+            cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 180, height: 34))
+            cell.identifier = identifier
+            let imageView = NSImageView(frame: NSRect(x: 6, y: 7, width: 20, height: 20))
+            cell.addSubview(imageView)
+            cell.imageView = imageView
+            let textField = NSTextField(labelWithString: "")
+            textField.frame = NSRect(x: 34, y: 8, width: 140, height: 18)
+            textField.font = .systemFont(ofSize: 13)
+            textField.autoresizingMask = [.width]
+            cell.addSubview(textField)
+            cell.textField = textField
+        }
+        cell.imageView?.image = NSImage(systemSymbolName: section.symbolName,
+                                        accessibilityDescription: section.title)
+        cell.textField?.stringValue = section.title
+        cell.setAccessibilityLabel(section.title)
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !settingsSuppressSidebarSelection,
+              let table = settingsSidebarTable,
+              SettingsSection.allCases.indices.contains(table.selectedRow)
+        else { return }
+        // Picking a section leaves search behind.
+        if settingsSearchField?.stringValue.isEmpty == false {
+            settingsSearchField?.stringValue = ""
+            for entry in settingsGroups {
+                (entry.view as? SettingsGroupView)?.highlighted = false
+                if let document = settingsSectionDocuments[entry.section] {
+                    document.addSubview(entry.view)
+                }
+            }
+            settingsNoResultsLabel?.isHidden = true
+        }
+        selectSettingsSection(SettingsSection.allCases[table.selectedRow])
     }
 
     private func stylePreview() {
@@ -3053,6 +4091,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
             pill.layer?.backgroundColor = theme.buttonBackground.cgColor
             lab.textColor = theme.buttonText
         }
+        previewPillBG?.layer?.backgroundColor = theme.background.cgColor
+        previewPillLabel?.textColor = theme.primaryText
+        // Accent ring on whichever form sessions start in.
+        let ring = NSColor.controlAccentColor.cgColor
+        let plain = NSColor.separatorColor.cgColor
+        previewPillBG?.layer?.borderWidth = miniTimerForm == .pill ? 2 : 1
+        previewPillBG?.layer?.borderColor = miniTimerForm == .pill ? ring : plain
+        previewBG?.layer?.borderWidth = miniTimerForm == .full ? 2 : 1
+        previewBG?.layer?.borderColor = miniTimerForm == .full ? ring : plain
+        previewFormCaption?.stringValue =
+            "Sessions start as the \(miniTimerForm.title.lowercased()) — \(theme.name) theme, \(miniTimerSize.title.lowercased()) size."
+        layoutSettingsPreview(previewWidth: 304)
     }
 
     /// Sync every control in the settings window with the live values.
@@ -3072,6 +4122,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         genIdleScreenBox?.state = idleKeepScreenAwake ? .on : .off
         miniTimerFormPopup?.selectItem(
             at: MiniTimerForm.allCases.firstIndex(of: miniTimerForm) ?? 0)
+        startModePopup?.selectItem(
+            at: startModeAtLogin.flatMap {
+                StayAwakeMode.allCases.firstIndex(of: $0).map { $0 + 1 }
+            } ?? 0)
+        menuBarCountdownBox?.state = menuBarCountdown ? .on : .off
+        miniTimerSizeControl?.selectedSegment =
+            MiniTimerSize.allCases.firstIndex(of: miniTimerSize) ?? 1
+        breakGracePopup?.selectItem(
+            at: breakGraceChoices.firstIndex(of: breakGraceMinutes) ?? 1)
+        nudgeRepeatBox?.state = nudgeRepeatChime ? .on : .off
         for (index, modePopup) in modeDefaultPopups.enumerated() {
             let mode = StayAwakeMode.allCases[index]
             let idx = mode.durations.firstIndex(of: defaultMinutes(for: mode)) ?? 0
@@ -3085,19 +4145,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         advPauseLockBox?.state = pauseOnLock ? .on : .off
         advOffBatteryBox?.state = offOnBattery ? .on : .off
         advLowBatteryBox?.state = lowBatteryGuard ? .on : .off
+        lowBatterySlider?.doubleValue = Double(lowBatteryThreshold)
+        lowBatteryValueLabel?.stringValue = "\(lowBatteryThreshold)%"
         // Desktop-first: with no battery the battery controls sit
         // disabled/dormant and the caption says why.
         let batteryLive = batteryControlsVisible(hasBattery: hasBattery)
         advOffBatteryBox?.isEnabled = batteryLive
         advLowBatteryBox?.isEnabled = batteryLive
-        advCaptionLabel?.stringValue = batteryLive
-            ? "The default duration is what the hotkey, left-click activation, and Activate at launch use."
-            : "No battery detected — the battery options above are dormant on this desktop. The default duration is what the hotkey and left-click activation use."
+        lowBatterySlider?.isEnabled = batteryLive
+        lowBatteryValueLabel?.textColor = batteryLive
+            ? .labelColor : .secondaryLabelColor
+        batteryCaptionLabel?.stringValue = batteryLive
+            ? "The session ends automatically at the threshold while discharging, so an unattended laptop never drains itself flat."
+            : "No battery detected — the battery options above are dormant on this desktop. They go live on a Mac with a battery."
         advChimeBox?.state = chimeOnEnd ? .on : .off
+        notifyBox?.state = sessionEndNotifications ? .on : .off
+        if !sessionEndNotifications,
+           notifyCaptionLabel?.stringValue.hasPrefix("Notifications are on") == true {
+            notifyCaptionLabel?.stringValue =
+                "Posts a macOS notification when a timed session expires and when the Break nudge fires. Independent of the chime."
+        }
+        autoUpdateBox?.state = autoUpdateChecks ? .on : .off
         updatesStatusLabel?.stringValue = updateStatusText
         appDimIconBox?.state = dimIconWhenOff ? .on : .off
         for (i, b) in swatchButtons.enumerated() {
             b.state = themes[i].name == themeName ? .on : .off
+            b.setAccessibilityValue(themes[i].name == themeName ? "Selected" : "")
         }
         stylePreview()
         if recordingMonitor == nil { refreshShortcutButtonTitle() }
@@ -3124,6 +4197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         // didSet persists, updates the form state, and applies
         // live to a visible panel.
         miniTimerForm = MiniTimerForm.allCases[idx]
+        stylePreview()
     }
     @objc private func genIdleScreenToggled(_ sender: NSButton) {
         idleKeepScreenAwake = sender.state == .on
@@ -3186,6 +4260,152 @@ final class AppDelegate: NSObject, NSApplicationDelegate, URLSessionDownloadDele
         applyTheme()
         refreshSettingsControls()
         buildMenu()
+    }
+
+    // MARK: Quick-win + reset handlers (v2.7)
+    @objc private func startModePopupChanged() {
+        guard let popup = startModePopup else { return }
+        let idx = popup.indexOfSelectedItem
+        guard idx >= 0 else { return }
+        startModeAtLogin = idx == 0 ? nil
+            : StayAwakeMode.allCases[idx - 1]
+    }
+    @objc private func menuBarCountdownToggled(_ sender: NSButton) {
+        menuBarCountdown = sender.state == .on
+        updateUI()
+    }
+    @objc private func miniTimerSizeChanged() {
+        guard let control = miniTimerSizeControl,
+              MiniTimerSize.allCases.indices.contains(control.selectedSegment)
+        else { return }
+        // didSet persists, rescales a visible panel in place,
+        // and restyles the Settings preview.
+        miniTimerSize = MiniTimerSize.allCases[control.selectedSegment]
+    }
+    @objc private func breakGracePopupChanged() {
+        guard let popup = breakGracePopup,
+              breakGraceChoices.indices.contains(popup.indexOfSelectedItem)
+        else { return }
+        breakGraceMinutes = breakGraceChoices[popup.indexOfSelectedItem]
+    }
+    @objc private func nudgeRepeatToggled(_ sender: NSButton) {
+        nudgeRepeatChime = sender.state == .on
+    }
+    @objc private func lowBatteryThresholdChanged() {
+        guard let slider = lowBatterySlider else { return }
+        let resolved = resolvedLowBatteryThreshold(
+            stored: Int(slider.doubleValue.rounded()))
+        guard resolved != lowBatteryThreshold else {
+            lowBatteryValueLabel?.stringValue = "\(lowBatteryThreshold)%"
+            return
+        }
+        lowBatteryThreshold = resolved
+        lowBatteryValueLabel?.stringValue = "\(lowBatteryThreshold)%"
+        buildMenu() // menu guard item title carries the threshold
+    }
+    @objc private func autoUpdateToggled(_ sender: NSButton) {
+        autoUpdateChecks = sender.state == .on
+    }
+    @objc private func notifyToggled(_ sender: NSButton) {
+        let enabling = sender.state == .on
+        sessionEndNotifications = enabling
+        guard enabling else {
+            notifyCaptionLabel?.stringValue =
+                "Posts a macOS notification when a timed session expires and when the Break nudge fires. Independent of the chime."
+            return
+        }
+        // Authorization is requested only when first enabled;
+        // denial turns the toggle back off with an explanation
+        // instead of silently never notifying.
+        UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if granted {
+                        self.notifyCaptionLabel?.stringValue =
+                            "Notifications are on — you'll get one when a timed session expires and when the Break nudge fires."
+                    } else {
+                        self.sessionEndNotifications = false
+                        self.notifyBox?.state = .off
+                        self.notifyCaptionLabel?.stringValue =
+                            "Notifications are off for StayAwake in System Settings → Notifications, so this stays off. Allow them there, then turn this on again."
+                    }
+                }
+            }
+    }
+
+    /// Reset mini-timer position (v2.7 proposal, approved):
+    /// clear the saved drag anchor and move a visible panel
+    /// back to the default top-right spot at once.
+    @objc private func resetPanelPositionClicked() {
+        UserDefaults.standard.removeObject(forKey: panelAnchorXDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: panelAnchorYDefaultsKey)
+        panelAnchor = nil
+        if panel != nil, let screen = NSScreen.main {
+            panelAnchor = defaultPanelAnchor(visibleFrame: screen.visibleFrame)
+            setPanelExpanded(formState.isExpanded)
+        }
+    }
+
+    /// Restore defaults (v2.7 proposal, approved): confirmation
+    /// first, then every preference returns to the factory
+    /// values a fresh install starts with.
+    @objc private func restoreDefaultsClicked() {
+        let alert = NSAlert()
+        alert.messageText = "Restore StayAwake defaults?"
+        alert.informativeText = "Every preference — theme, hotkey, mini timer form and size, durations, toggles — returns to the factory defaults, launch at login turns off, and the mini timer moves back to the top-right corner. A running session keeps running."
+        alert.addButton(withTitle: "Restore Defaults")
+        alert.addButton(withTitle: "Cancel")
+        guard runModalAlert(alert) == .alertFirstButtonReturn else { return }
+        applyFactoryDefaults()
+    }
+
+    private func applyFactoryDefaults() {
+        let d = settingsFactoryDefaults
+        stopRecording()
+        allowDisplaySleep = d.allowDisplaySleep
+        offOnBattery = d.offOnBattery
+        lowBatteryGuard = d.lowBatteryGuard
+        activateAtLaunch = d.activateAtLaunch
+        activateOnLeftClick = d.activateOnLeftClick
+        showPanelOnStart = d.showPanelOnStart
+        defaultMinutes = d.defaultMinutes
+        dimIconWhenOff = d.dimIconWhenOff
+        pauseOnLock = d.pauseOnLock
+        chimeOnEnd = d.chimeOnEnd
+        hotkeyKeyCode = d.hotkeyKeyCode
+        hotkeyModifiers = d.hotkeyModifiers
+        idleKeepScreenAwake = d.idleKeepScreenAwake
+        seriousDefaultMinutes = d.seriousDefaultMinutes
+        idleDefaultMinutes = d.idleDefaultMinutes
+        breakDefaultMinutes = d.breakDefaultMinutes
+        startModeAtLogin = d.startModeAtLogin
+        menuBarCountdown = d.menuBarCountdown
+        breakGraceMinutes = d.breakGraceMinutes
+        nudgeRepeatChime = d.nudgeRepeatChime
+        lowBatteryThreshold = d.lowBatteryThreshold
+        autoUpdateChecks = d.autoUpdateChecks
+        sessionEndNotifications = d.sessionEndNotifications
+        themeName = d.themeName
+        miniTimerForm = d.miniTimerForm
+        miniTimerSize = d.miniTimerSize
+        lastMode = d.lastMode
+        if #available(macOS 13.0, *),
+           SMAppService.mainApp.status == .enabled {
+            try? SMAppService.mainApp.unregister()
+        }
+        UserDefaults.standard.removeObject(forKey: "updateSnoozedUntil")
+        UserDefaults.standard.removeObject(forKey: "dismissedUpdateVersion")
+        registerHotkey()
+        resetPanelPositionClicked()
+        if isActive {
+            releaseAssertions()
+            if !createAssertions() { sleepAssertionFailed() }
+        }
+        applyTheme()
+        buildMenu()
+        updateUI()
+        refreshSettingsControls()
     }
 
     // MARK: Shortcut recording
