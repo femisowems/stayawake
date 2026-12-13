@@ -819,7 +819,7 @@ final class PassThroughView: NSView {
 
 /// Top-down coordinates for the Settings content/preview panes
 /// and grouped cards, so rows stack in reading order.
-final class FlippedView: NSView {
+class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
