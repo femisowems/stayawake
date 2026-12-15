@@ -2,5 +2,12 @@
 StayAwake.app/
 StayAwake.zip
 
+# Swift / Xcode packages & build
+.build/
+DerivedData/
+Pods/
+*.xcuserdata
+xcuserdata/
+
 # macOS
 .DS_Store
