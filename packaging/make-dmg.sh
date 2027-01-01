@@ -6,6 +6,8 @@
 # Usage: bash packaging/make-dmg.sh [version]   e.g. bash packaging/make-dmg.sh 2.8.0
 # Produces: StayAwake.dmg  (the zip asset for the in-app updater is separate)
 set -euo pipefail
+# Surface the failing line as a CI annotation (job logs need admin rights).
+trap 'echo "::error::make-dmg.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' StayAwake.app/Contents/Info.plist)}"
