@@ -28,15 +28,17 @@ fi
 
 # Read-write image first so Finder layout can be written into it.
 # NOTE: hdiutil create -srcfolder can drop dotfiles (.background/,
-# .VolumeIcon.icns), which failed CI's Verify DMG contents step. Create an
-# empty RW image and ditto the staged contents in instead — ditto copies
-# dotfiles and preserves the Applications symlink.
-STAGE_MB="$(du -sm "$STAGE" | awk '{print $1}')"
-IMAGE_MB=$((STAGE_MB + 50))
-hdiutil create -volname "$VOLNAME" -size "${IMAGE_MB}m" -ov -format UDRW -fs HFS+ "$RW_DMG" >/dev/null
+# .VolumeIcon.icns), which failed CI's Verify DMG contents step — so copy
+# them into the mounted RW image explicitly after attach. (Creating an
+# empty sized image instead failed on the CI runner, line-annotated.)
+hdiutil create -volname "$VOLNAME" -srcfolder "$STAGE" -ov -format UDRW -fs HFS+ "$RW_DMG" >/dev/null
 MOUNT_DIR="$(hdiutil attach "$RW_DMG" -nobrowse | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -1)"
 echo "Mounted at $MOUNT_DIR"
-ditto "$STAGE" "$MOUNT_DIR"
+mkdir -p "$MOUNT_DIR/.background"
+cp "$STAGE/.background/background.png" "$MOUNT_DIR/.background/background.png"
+if [ -f "$STAGE/.VolumeIcon.icns" ]; then
+  cp "$STAGE/.VolumeIcon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
+fi
 ls -la "$MOUNT_DIR"
 # Volume icon flag (best effort; needs Xcode tools for SetFile).
 SetFile -a C "$MOUNT_DIR" 2>/dev/null || true
