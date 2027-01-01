@@ -25,9 +25,17 @@ if [ -f AppIcon.icns ]; then
 fi
 
 # Read-write image first so Finder layout can be written into it.
-hdiutil create -volname "$VOLNAME" -srcfolder "$STAGE" -ov -format UDRW -fs HFS+ "$RW_DMG" >/dev/null
+# NOTE: hdiutil create -srcfolder can drop dotfiles (.background/,
+# .VolumeIcon.icns), which failed CI's Verify DMG contents step. Create an
+# empty RW image and ditto the staged contents in instead — ditto copies
+# dotfiles and preserves the Applications symlink.
+STAGE_MB="$(du -sm "$STAGE" | awk '{print $1}')"
+IMAGE_MB=$((STAGE_MB + 50))
+hdiutil create -volname "$VOLNAME" -size "${IMAGE_MB}m" -ov -format UDRW -fs HFS+ "$RW_DMG" >/dev/null
 MOUNT_DIR="$(hdiutil attach "$RW_DMG" -nobrowse | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -1)"
 echo "Mounted at $MOUNT_DIR"
+ditto "$STAGE" "$MOUNT_DIR"
+ls -la "$MOUNT_DIR"
 # Volume icon flag (best effort; needs Xcode tools for SetFile).
 SetFile -a C "$MOUNT_DIR" 2>/dev/null || true
 
@@ -61,3 +69,19 @@ hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/nu
 rm -rf "$(dirname "$STAGE")" "$(dirname "$RW_DMG")"
 echo "Built $DMG"
 shasum -a 256 "$DMG"
+
+# Self-verify the final image so a contents problem fails here with a
+# visible diagnostic instead of only in CI's verify step.
+VERIFY_DIR="$(hdiutil attach "$DMG" -nobrowse -readonly | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -1)"
+echo "Verifying contents at $VERIFY_DIR"
+ls -la "$VERIFY_DIR"
+FAIL=0
+for item in "StayAwake.app" "StayAwake Uninstaller.app"; do
+  [ -d "$VERIFY_DIR/$item" ] || { echo "::error::DMG missing $item"; FAIL=1; }
+done
+[ -L "$VERIFY_DIR/Applications" ] || { echo "::error::DMG missing Applications symlink"; FAIL=1; }
+[ -f "$VERIFY_DIR/.background/background.png" ] || { echo "::error::DMG missing .background/background.png"; FAIL=1; }
+[ -f "$VERIFY_DIR/.VolumeIcon.icns" ] || { echo "::error::DMG missing .VolumeIcon.icns"; FAIL=1; }
+hdiutil detach "$VERIFY_DIR" >/dev/null
+[ "$FAIL" -eq 0 ] || exit 1
+echo "DMG contents verified"
