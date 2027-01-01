@@ -36,12 +36,7 @@ MOUNT_DIR="$(hdiutil attach "$RW_DMG" -nobrowse | awk -F'\t' '/\/Volumes\// {pri
 echo "Mounted at $MOUNT_DIR"
 mkdir -p "$MOUNT_DIR/.background"
 cp "$STAGE/.background/background.png" "$MOUNT_DIR/.background/background.png"
-if [ -f "$STAGE/.VolumeIcon.icns" ]; then
-  cp "$STAGE/.VolumeIcon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
-fi
 ls -la "$MOUNT_DIR"
-# Volume icon flag (best effort; needs Xcode tools for SetFile).
-SetFile -a C "$MOUNT_DIR" 2>/dev/null || true
 
 # Finder window: 660x600, Midnight Teal background, drag layout.
 osascript <<APPLESCRIPT
@@ -66,6 +61,16 @@ tell application "Finder"
 end tell
 APPLESCRIPT
 
+# Volume icon last: Finder layout above can strip .VolumeIcon.icns from
+# the mounted image (CI-verified: present after copy, missing in final).
+if [ -f "$STAGE/.VolumeIcon.icns" ]; then
+  cp "$STAGE/.VolumeIcon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
+fi
+# Volume icon flag (best effort; needs Xcode tools for SetFile).
+SetFile -a C "$MOUNT_DIR" 2>/dev/null || true
+ls -la "$MOUNT_DIR"
+[ -f "$MOUNT_DIR/.VolumeIcon.icns" ] || echo "::error::.VolumeIcon.icns missing before detach"
+[ -f "$MOUNT_DIR/.background/background.png" ] || echo "::error::background.png missing before detach"
 sync
 hdiutil detach "$MOUNT_DIR" >/dev/null
 rm -f "$DMG"
