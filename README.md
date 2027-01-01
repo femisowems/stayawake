@@ -101,6 +101,8 @@ macOS 13+; on older systems, add StayAwake under
 Prefer a zip? **`StayAwake-app.zip`** on the same release page is the
 same app — unzip it and drag `StayAwake.app` into **Applications**.
 
+![Installing StayAwake — drag StayAwake.app to Applications in the Midnight Teal DMG](docs/install-midnight-teal.gif)
+
 ![StayAwake DMG installer — Midnight Teal Classic: drag StayAwake.app to Applications](docs/installer-midnight-teal.png)
 
 *The Midnight Teal installer window (mockup): drag **StayAwake.app**
