@@ -1,4 +1,4 @@
-// StayAwake logic tests (v2.7.0).
+// StayAwake logic tests (v2.8.0).
 //
 // Built only by run-tests.sh, which CI runs before the app
 // build: bash run-tests.sh (it strips the app entry from
