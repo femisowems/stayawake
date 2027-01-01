@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/femisowems/stayawake/actions/workflows/build.yml"><img src="https://github.com/femisowems/stayawake/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.7.0-0f766e" alt="Version v2.7.0"></a>
+  <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/badge/version-v2.8.0-0f766e" alt="Version v2.8.0"></a>
   <a href="https://github.com/femisowems/stayawake/releases"><img src="https://img.shields.io/github/downloads/femisowems/stayawake/total" alt="Downloads"></a>
   <a href="https://github.com/femisowems/stayawake/blob/main/LICENSE"><img src="https://img.shields.io/github/license/femisowems/stayawake" alt="License"></a>
 </p>
@@ -46,6 +46,8 @@ Swift file with **no dependencies, no account, and no tracking**.
   menu-bar-only when the last window closes.
 - **Battery safeguards on laptops**, automatically dormant on a
   desktop with no battery.
+- **Designed DMG installer** (Midnight Teal) with drag-to-Applications
+  layout and a bundled uninstaller.
 - **One-click updates**, verified by SHA-256 before installing.
 - **Scriptable** via a `stayawake://` URL scheme and a recordable
   global hotkey (⌃⌥⌘S by default).
@@ -79,19 +81,25 @@ should keep working while the screen goes dark.
 macOS 13+; on older systems, add StayAwake under
 **System Settings → General → Login Items** instead.
 
-### Option A — Download the ready-made app
+### Option A — Download the DMG installer (recommended)
 
 1. Go to the [**latest release**](https://github.com/femisowems/stayawake/releases/latest)
-   and download **`StayAwake-app.zip`**.
-2. Double-click the zip to unzip it, then drag **`StayAwake.app`**
-   into your **Applications** folder.
-3. Open **Applications** and double-click **StayAwake**.
+   and download **`StayAwake.dmg`**.
+2. Double-click the DMG to open the Midnight Teal installer window,
+   then drag **`StayAwake`** onto the **Applications** folder in the
+   window. (The **StayAwake Uninstaller** is in there too, for later.)
+3. Eject the disk image, open **Applications**, and double-click
+   **StayAwake**.
 4. The first time only, macOS will say *"Apple could not verify
-   StayAwake"*. **Don't click "Move to Trash."** Click **Done**, then
-   follow *First launch* below to approve it once.
+   StayAwake"*. **Don't click "Move to Trash."** Right-click
+   **StayAwake** and choose **Open**, or click **Done** and follow
+   *First launch* below to approve it once.
 5. StayAwake is running when you see the coffee-cup icon in your
    **menu bar**. There is no window and no Dock icon — click the menu
    bar icon for modes, durations, the mini timer, and Settings.
+
+Prefer a zip? **`StayAwake-app.zip`** on the same release page is the
+same app — unzip it and drag `StayAwake.app` into **Applications**.
 
 <img width="960" height="540" alt="StayAwake install walkthrough" src="https://github.com/user-attachments/assets/a01be673-9363-436d-8f44-569d6372c056" />
 
@@ -152,9 +160,16 @@ release only.
 
 ### Uninstalling
 
-Quit StayAwake from its menu bar icon, then drag `StayAwake.app` from
-**Applications** to the Trash. To remove its settings too, run
-`defaults delete io.starterdev.stayawake` in Terminal.
+Run **`StayAwake Uninstaller.app`** — it's inside the DMG, and also on
+the release page as **`StayAwake-Uninstaller.zip`**. It asks first
+(it never deletes anything on launch), then quits StayAwake and
+removes the app plus its preferences and caches — or tick *Keep my
+settings* to leave those behind for a reinstall.
+
+By hand instead: quit StayAwake from its menu bar icon, drag
+`StayAwake.app` from **Applications** to the Trash, and optionally run
+`defaults delete io.starterdev.stayawake` in Terminal to remove its
+settings.
 
 ## How to use it
 
@@ -356,14 +371,22 @@ bundles the icon, and ad-hoc signs the result.
 ├── AppIcon-1024.png
 ├── screenshot-mini-timer.png   # older mini timer card (pre-pill)
 ├── screenshot-settings.png     # older tabbed Settings (pre-sidebar)
-├── .github/workflows/build.yml # CI: tests, then build + artifact
+├── packaging/                  # DMG background, uninstaller, icons
+│   ├── make-dmg.sh             # designed Midnight Teal DMG
+│   ├── make-background.swift   # DMG background artwork (generated)
+│   ├── Uninstaller.swift       # StayAwake Uninstaller.app
+│   ├── build-uninstaller.sh
+│   └── make-uninstaller-icon.swift
+├── .github/workflows/build.yml # CI: tests, build, DMG + artifacts
 ├── LICENSE                     # MIT
 └── README.md
 ```
 
 CI (GitHub Actions, macOS runner) runs the logic tests and builds the
-app on every pull request and every push to `main`, attaching the
-built app to the run as a downloadable artifact. `main` is protected:
+app, the designed DMG, and the uninstaller on every pull request and
+every push to `main`, attaching them to the run as downloadable
+artifacts. Release assets are the DMG, the updater zip
+(`StayAwake-app.zip`), and `StayAwake-Uninstaller.zip`. `main` is protected:
 changes land through pull requests with CI green.
 
 Want it to stop doing X or start doing Y? Open an issue — or edit
