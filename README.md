@@ -101,9 +101,10 @@ macOS 13+; on older systems, add StayAwake under
 Prefer a zip? **`StayAwake-app.zip`** on the same release page is the
 same app — unzip it and drag `StayAwake.app` into **Applications**.
 
-<img width="960" height="540" alt="StayAwake install walkthrough" src="https://github.com/user-attachments/assets/a01be673-9363-436d-8f44-569d6372c056" />
+![StayAwake DMG installer — Midnight Teal Classic: drag StayAwake.app to Applications](docs/installer-midnight-teal.png)
 
-▶ [Watch the install walkthrough as a video with narration (0:46)](https://github.com/user-attachments/assets/11c11a02-1045-41e9-add3-c08383c72a2b)
+*The Midnight Teal installer window (mockup): drag **StayAwake.app**
+onto **Applications**; the uninstaller sits in the disk image too.*
 
 ### Option B — Build it yourself
 
@@ -165,6 +166,10 @@ the release page as **`StayAwake-Uninstaller.zip`**. It asks first
 (it never deletes anything on launch), then quits StayAwake and
 removes the app plus its preferences and caches — or tick *Keep my
 settings* to leave those behind for a reinstall.
+
+![StayAwake Uninstaller — confirmation window with Keep my settings option](docs/uninstaller-midnight-teal.png)
+
+*The uninstaller asks first — nothing is deleted on launch.*
 
 By hand instead: quit StayAwake from its menu bar icon, drag
 `StayAwake.app` from **Applications** to the Trash, and optionally run
@@ -369,8 +374,9 @@ bundles the icon, and ad-hoc signs the result.
 ├── run-tests.sh                # bash run-tests.sh
 ├── AppIcon.icns                # bundled app icon (all macOS sizes)
 ├── AppIcon-1024.png
-├── screenshot-mini-timer.png   # older mini timer card (pre-pill)
-├── screenshot-settings.png     # older tabbed Settings (pre-sidebar)
+├── docs/                       # README installer/uninstaller mockups
+│   ├── installer-midnight-teal.png
+│   └── uninstaller-midnight-teal.png
 ├── packaging/                  # DMG background, uninstaller, icons
 │   ├── make-dmg.sh             # designed Midnight Teal DMG
 │   ├── make-background.swift   # DMG background artwork (generated)
