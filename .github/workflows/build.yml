@@ -22,12 +22,49 @@ jobs:
           chmod +x build.sh
           ./build.sh
 
-      - name: Package the app
+      - name: Package the app (updater zip, StayAwake.app at root)
         run: ditto -c -k --keepParent StayAwake.app StayAwake.zip
+
+      - name: Build the uninstaller
+        run: |
+          bash packaging/build-uninstaller.sh
+          ditto -c -k --keepParent "StayAwake Uninstaller.app" StayAwake-Uninstaller.zip
+
+      - name: Build the designed DMG (Midnight Teal Classic)
+        run: bash packaging/make-dmg.sh
+
+      - name: Verify DMG contents
+        run: |
+          MOUNT_DIR="$(hdiutil attach StayAwake.dmg -nobrowse -readonly | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -1)"
+          echo "Mounted at $MOUNT_DIR"
+          test -d "$MOUNT_DIR/StayAwake.app"
+          test -d "$MOUNT_DIR/StayAwake Uninstaller.app"
+          test -L "$MOUNT_DIR/Applications"
+          test -f "$MOUNT_DIR/.background/background.png"
+          test -f "$MOUNT_DIR/.VolumeIcon.icns"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+            "$MOUNT_DIR/StayAwake.app/Contents/Info.plist"
+          hdiutil detach "$MOUNT_DIR"
+          ls -la StayAwake.zip StayAwake.dmg StayAwake-Uninstaller.zip
+          shasum -a 256 StayAwake.zip StayAwake.dmg StayAwake-Uninstaller.zip
 
       - name: Upload the built app
         uses: actions/upload-artifact@v5
         with:
           name: StayAwake-app
           path: StayAwake.zip
+          if-no-files-found: error
+
+      - name: Upload the DMG installer
+        uses: actions/upload-artifact@v5
+        with:
+          name: StayAwake-dmg
+          path: StayAwake.dmg
+          if-no-files-found: error
+
+      - name: Upload the uninstaller
+        uses: actions/upload-artifact@v5
+        with:
+          name: StayAwake-uninstaller
+          path: StayAwake-Uninstaller.zip
           if-no-files-found: error
